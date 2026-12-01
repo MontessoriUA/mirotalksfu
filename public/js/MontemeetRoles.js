@@ -14,6 +14,26 @@
 const MontemeetRoles = (() => {
     // translated at call time by MontemeetI18n (identity until it loads)
     const mmT = (s) => (typeof window.mmT === 'function' ? window.mmT(s) : s);
+
+    // Телефон или планшет на iOS, iPadOS, Android. Браузеры там не умеют
+    // показывать экран, а значит, и «звук компьютера» — он берётся через тот же
+    // выбор экрана (caniuse, 01.12). В Chrome на Android сама функция есть, но
+    // вызов отказывает, так что по её наличию такой браузер не отличить: на
+    // Android-телефоне висела мёртвая «Звук компьютера», на Android-планшете —
+    // ещё и «Показ экрана» (аудит панели 01.12). iPad в Safari зовётся маком,
+    // Chrome на Android-планшете — компьютером Linux: их узнаём по касаниям без
+    // мыши.
+    const MOBILE_OS = (() => {
+        try {
+            const ua = navigator.userAgent || '';
+            if (/Android|iPhone|iPad|iPod/i.test(ua)) return true;
+            const touchOnly = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+            return touchOnly && navigator.maxTouchPoints > 1 && /Macintosh|X11; Linux/i.test(ua);
+        } catch (e) {
+            return false;
+        }
+    })();
+    if (MOBILE_OS) document.body.classList.add('montemeet-mobile-os');
     // Appendix A, «Основная панель»: hidden for BOTH roles at lessons
     const HIDE_BOTH = [
         'raiseHandButton',
@@ -613,6 +633,9 @@ const MontemeetRoles = (() => {
         // мёртвой. Прежде судили по «телефон ли это», и на планшете она
         // оставалась: у Олены Ступак на iPad нажималась впустую (Иван, 2026-09-11)
         if (typeof navigator.mediaDevices?.getDisplayMedia !== 'function') return;
+        // ...и есть, да не работает: Chrome на Android (аудит панели 01.12). На
+        // танцах звук компьютера при входе с такого устройства не пробуем вовсе.
+        if (MOBILE_OS) return;
         const bar = document.getElementById('bottomButtons');
         if (!bar || typeof rc === 'undefined' || !rc) return;
         const btn = document.createElement('button');
@@ -1510,6 +1533,135 @@ const MontemeetRoles = (() => {
         }
     }
 
+    // Телефон — как приложение (решение Ивана 04.10 для приложения, для веба —
+    // 01.12): один ряд — микрофон, камера, смена камеры, [вид], «ещё», выход.
+    // Остальное уходит в меню «ещё» в том же порядке, что у приложения: чат,
+    // участники, файл, заставка, «Поделиться», запись, настройки. Доски на
+    // телефоне нет (Иван, 01.12: нужна на планшете, на смартфоне — нет).
+    //
+    // Сами кнопки остаются на месте, только убраны с глаз (Montemeet.css,
+    // body.montemeet-phone-bar): их обработчики, значки и всё, что сток и мы
+    // с ними делаем, работает как прежде, а пункт меню просто нажимает кнопку.
+    // Есть ли пункт у этой роли — решает сама кнопка: спрятанная стоком или
+    // ролью (класс hidden, display: none) в меню не попадает.
+    const MORE_ITEMS = [
+        { id: 'chatButton', icon: 'fas fa-comments', label: 'Чат', badge: 'chatUnreadBadge' },
+        { id: 'participantsButton', icon: 'fas fa-users', label: 'Участники', badge: 'participantsCountBadge' },
+        { id: 'montemeetFileShareBtn', icon: 'fas fa-file-upload', label: 'Отправить файл' },
+        { id: 'montemeetSplashBtn', icon: 'fas fa-image', label: 'Заставка сцены', splash: true },
+        { id: 'shareButton', icon: 'fas fa-share-alt', label: 'Поделиться комнатой' },
+        { id: 'startRecButton', icon: 'fas fa-record-vinyl', label: 'Начать запись' },
+        { id: 'stopRecButton', icon: 'fas fa-record-vinyl', label: 'Остановить запись' },
+        { id: 'settingsButton', icon: 'fas fa-cogs', label: 'Настройки' },
+    ];
+    const isPhone = () => typeof isMobileDevice !== 'undefined' && !!isMobileDevice;
+
+    function moreAvailable(item) {
+        const el = document.getElementById(item.id);
+        if (!el || el.classList.contains('hidden')) return null;
+        if (getComputedStyle(el).display === 'none') return null;
+        return el;
+    }
+
+    function closeMoreMenu() {
+        const menu = document.getElementById('montemeetMoreMenu');
+        if (menu) menu.hidden = true;
+        document.getElementById('montemeetMoreBtn')?.setAttribute('aria-expanded', 'false');
+    }
+
+    function openMoreMenu() {
+        let menu = document.getElementById('montemeetMoreMenu');
+        if (!menu) {
+            menu = document.createElement('div');
+            menu.id = 'montemeetMoreMenu';
+            menu.setAttribute('role', 'menu');
+            menu.hidden = true;
+            document.body.appendChild(menu);
+            // касание мимо меню закрывает его; по самой кнопке «ещё» — её дело
+            document.addEventListener(
+                'pointerdown',
+                (e) => {
+                    if (menu.hidden) return;
+                    if (menu.contains(e.target) || e.target.closest?.('#montemeetMoreBtn')) return;
+                    closeMoreMenu();
+                },
+                true,
+            );
+        }
+        menu.innerHTML = '';
+        for (const item of MORE_ITEMS) {
+            const el = moreAvailable(item);
+            if (!el) continue;
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.setAttribute('role', 'menuitem');
+            row.dataset.for = item.id;
+            const icon = document.createElement('i');
+            icon.className = item.icon;
+            const text = document.createElement('span');
+            text.textContent = mmT(item.label);
+            row.append(icon, text);
+            const badgeText = item.badge ? (document.getElementById(item.badge)?.textContent || '').trim() : '';
+            const badgeShown = item.badge && !document.getElementById(item.badge)?.classList.contains('hidden');
+            if (badgeText && badgeShown) {
+                const b = document.createElement('em');
+                b.textContent = badgeText;
+                if (item.id === 'chatButton') b.className = 'mm-unread';
+                row.appendChild(b);
+            }
+            if (item.splash) {
+                // заставка убрана вручную — пункт перечёркнут, как и кнопка
+                row.classList.toggle('mm-off', el.classList.contains('montemeet-slashed'));
+            }
+            row.addEventListener('click', () => {
+                closeMoreMenu();
+                el.click();
+            });
+            menu.appendChild(row);
+        }
+        menu.hidden = false;
+        document.getElementById('montemeetMoreBtn')?.setAttribute('aria-expanded', 'true');
+    }
+
+    function phoneBar() {
+        const bar = document.getElementById('bottomButtons');
+        if (!bar) return;
+        const phone = isPhone();
+        document.body.classList.toggle('montemeet-phone-bar', phone);
+        if (!phone) return;
+        let btn = document.getElementById('montemeetMoreBtn');
+        if (!btn) {
+            btn = document.createElement('button');
+            btn.id = 'montemeetMoreBtn';
+            btn.type = 'button';
+            btn.setAttribute('aria-haspopup', 'menu');
+            btn.setAttribute('aria-expanded', 'false');
+            btn.title = mmT('Ещё');
+            btn.innerHTML = '<i class="fas fa-ellipsis"></i><span class="mm-dot" hidden></span>';
+            btn.addEventListener('click', () => {
+                const menu = document.getElementById('montemeetMoreMenu');
+                if (menu && !menu.hidden) closeMoreMenu();
+                else openMoreMenu();
+            });
+            bar.appendChild(btn);
+        }
+        // непрочитанное в чате — точка на «ещё», как в приложении
+        const unread = document.getElementById('chatUnreadBadge');
+        const dot = btn.querySelector('.mm-dot');
+        const has = !!unread && !unread.classList.contains('hidden') && !!unread.textContent.trim();
+        if (dot && dot.hidden === has) dot.hidden = !has;
+    }
+
+    // Смена камеры — и на планшетах (Иван, 01.12): у iPad и Android-планшета
+    // две камеры, а сток показывает кнопку только телефонам. Меняет так же —
+    // переворотом facingMode (RoomClient.getCameraConstraints).
+    function tabletSwapCamera() {
+        if (!MOBILE_OS || isPhone()) return;
+        if (typeof BUTTONS !== 'undefined' && BUTTONS?.main?.swapCameraButton === false) return;
+        const sw = document.getElementById('swapCameraButton');
+        if (sw && sw.classList.contains('hidden')) sw.classList.remove('hidden');
+    }
+
     // Превью своей камеры перед входом — в соотношении сторон самой камеры
     // (записка моба ВЕБУ-ПЛАНШЕТ §3, решение Ивана 30.11): в вертикальной камера
     // стоячая, и превью должно быть стоячим, а не полоской. Соотношение знает
@@ -1528,6 +1680,8 @@ const MontemeetRoles = (() => {
     // выключал камеру (Иван, 2026-08-09).
     setInterval(() => {
         keepBarOnTouch();
+        phoneBar();
+        tabletSwapCamera();
         syncPrejoinRatio();
         groomPeerTiles();
         // Панель чата закрывают и стоковым крестиком, а класс «панель открыта»

@@ -11,7 +11,12 @@
 //
 // Usage: node dev-bar-audit.mjs [комната ...]   (по умолчанию — все четыре типа)
 //        DEVICES=ipad,phone-ios node dev-bar-audit.mjs montemeet-smoke
+import fs from 'fs';
+import path from 'path';
 import puppeteer from 'puppeteer-core';
+// LOCAL=1 — /js/*.js и /css/*.css страницы подменяются файлами рабочей копии: проверить правку до выкладки
+const LOCAL = process.env.LOCAL === '1';
+const PUB = new URL('./public/', import.meta.url).pathname;
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const BASE = process.env.BASE || 'https://meet.montessori.ua';
 const UA_DESK =
@@ -97,6 +102,20 @@ async function open(room, name, dev) {
             ],
         });
     }
+    if (LOCAL) {
+        await page.setRequestInterception(true);
+        page.on('request', (req) => {
+            const m = /^\/(js|css)\/([A-Za-z0-9_.-]+\.(js|css))$/.exec(new URL(req.url()).pathname);
+            const file = m && path.join(PUB, m[1], m[2]);
+            if (file && fs.existsSync(file))
+                req.respond({
+                    status: 200,
+                    contentType: m[3] === 'css' ? 'text/css' : 'application/javascript',
+                    body: fs.readFileSync(file),
+                });
+            else req.continue();
+        });
+    }
     await page.goto(`${BASE}/join/${room}?name=${encodeURIComponent(name)}&audio=0&video=1&notify=0`, {
         waitUntil: 'networkidle2',
         timeout: 45000,
@@ -110,7 +129,14 @@ async function readBar(p) {
         if (!bb) return { нет: 'панели нет' };
         const vis = (el) => {
             const r = el.getBoundingClientRect();
-            return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+            // убранное с глаз за край экрана (кнопки, ушедшие в «ещё» на телефоне) — не видно
+            return (
+                r.width > 2 &&
+                r.height > 2 &&
+                r.right > 0 &&
+                getComputedStyle(el).visibility !== 'hidden' &&
+                getComputedStyle(el).opacity !== '0'
+            );
         };
         const btns = [...bb.querySelectorAll('button')]
             .filter((b) => vis(b) && !b.closest('#exitMenu') && !b.closest('.dropdown-menu') && !b.closest('[id$="Menu"]'))
@@ -139,6 +165,15 @@ async function readBar(p) {
             tog.click();
             await new Promise((r) => setTimeout(r, 300));
         }
+        // меню «ещё» на телефоне (с 01.12)
+        let more = null;
+        const moreBtn = document.getElementById('montemeetMoreBtn');
+        if (moreBtn && vis(moreBtn)) {
+            moreBtn.click();
+            await new Promise((r) => setTimeout(r, 300));
+            more = [...document.querySelectorAll('#montemeetMoreMenu button')].map((b) => b.dataset.for);
+            moreBtn.click();
+        }
         const flags = {
             mobile: typeof isMobileDevice !== 'undefined' ? isMobileDevice : '?',
             tablet: typeof isTabletDevice !== 'undefined' ? isTabletDevice : '?',
@@ -148,7 +183,7 @@ async function readBar(p) {
         };
         // вошёл ли вообще: без входа на странице стоковая панель, и опись врёт
         const joined = /montemeet-(lesson|concert)|montemeet-teacher|montemeet-student/.test(document.body.className) || !document.querySelector('.swal2-popup');
-        return { рядов: rows.length, rows, menu, flags, joined };
+        return { рядов: rows.length, rows, menu, more, flags, joined };
     });
 }
 

@@ -235,6 +235,14 @@ window.MontemeetDict = {
         // наши строки на плитке демонстрации и на кнопке заставки концерта
         'Остановить показ': { uk: 'Зупинити демонстрацію', en: 'Stop screen share' },
         'Заставка сцены': { uk: 'Заставка сцени', en: 'Stage splash' },
+        // меню «ещё» на телефоне (MontemeetRoles, 01.12)
+        'Ещё': { uk: 'Ще', en: 'More' },
+        'Чат': { uk: 'Чат', en: 'Chat' },
+        'Участники': { uk: 'Учасники', en: 'Participants' },
+        'Поделиться комнатой': { uk: 'Поділитися кімнатою', en: 'Share room' },
+        'Начать запись': { uk: 'Почати запис', en: 'Start recording' },
+        'Остановить запись': { uk: 'Зупинити запис', en: 'Stop recording' },
+        'Настройки': { uk: 'Налаштування', en: 'Settings' },
         "Once stopped, only the presenter will be able to start the participants' screens, but participants can start their screens themselves at any time":
             {
                 // дословный перевод стока был непонятен (Иван, 24.10): педагог показ ученика не

@@ -67,6 +67,11 @@ async function shot(p, file, size) {
         await p.page.touchscreen.tap(Math.round(vp.width / 2), Math.round(vp.height * 0.08));
         await delay(900);
     }
+    // MORE=1 — открыть меню «ещё» телефона перед снимком
+    if (process.env.MORE === '1') {
+        await p.page.evaluate(() => document.getElementById('montemeetMoreBtn')?.click());
+        await delay(600);
+    }
     await p.page.screenshot({ path: path.join(OUT, file) });
     const bar = await p.page.evaluate(() => {
         const bb = document.getElementById('bottomButtons');
