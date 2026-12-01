@@ -1283,7 +1283,11 @@ const MontemeetTranslate = (() => {
     font-size: 12px; font-weight: 700; line-height: 1.5;
 }
 #mmTrSubs .mmTrWho:empty { display: none; }
-@media (min-width: 900px) {
+/* Только там, где есть мышь. Сенсорный планшет держит кнопку справа сверху,
+   как телефон, а карточку — под ней (записка моба ВЕБУ-ПЛАНШЕТ §7, решение
+   Ивана 30.11): внизу слева на планшете лежит лента участников, и туда же
+   ложится панель кнопок, которая там теперь всегда на виду. */
+@media (min-width: 900px) and (hover: hover) and (pointer: fine) {
     /* Справа внизу стоит своё окно камеры — кнопка его перекрывала (заход 24.11).
        Слева внизу свободно. */
     #mmTrBtn { top: auto; bottom: 24px; right: auto; left: 18px; }
@@ -2071,6 +2075,31 @@ const MontemeetTranslate = (() => {
         obs.observe(document.body, { childList: true }); // окна Swal приходят и уходят целиком
         apply();
     }
+
+    // Кнопки плитки (полоса камера / микрофон / ⋮) появляются по касанию в её
+    // правом верхнем углу — а на сенсорных там же стоит кнопка перевода, и она
+    // их накрывала (стенд 01.12; на компьютере кнопка внизу слева). Пока полоса
+    // заходит под кнопку, кнопку и быстрый тумблер прячем — как в приложении,
+    // только по месту: в сетке полосы других плиток кнопку не прячут.
+    function overlapsTileBar() {
+        if (!ui || ui.btn.hidden) return false;
+        const b = ui.btn.getBoundingClientRect();
+        if (!b.width) return false;
+        for (const bar of document.querySelectorAll('.videoMenuBar')) {
+            if (bar.classList.contains('hidden')) continue;
+            const r = bar.getBoundingClientRect();
+            if (!r.width || !r.height || getComputedStyle(bar).display === 'none') continue;
+            if (r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top) return true;
+        }
+        return false;
+    }
+    setInterval(() => {
+        if (!ui) return;
+        const under = overlapsTileBar();
+        const v = under ? 'hidden' : '';
+        if (ui.btn.style.visibility !== v) ui.btn.style.visibility = v;
+        if (ui.quick && ui.quick.style.visibility !== v) ui.quick.style.visibility = v;
+    }, 300);
 
     // кнопка слегка пульсирует, пока звучит перевод — видно, что он идёт
     function markVoice(active) {

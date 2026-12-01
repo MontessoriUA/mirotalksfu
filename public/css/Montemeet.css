@@ -192,6 +192,53 @@ body.montemeet-strip.montemeet-pinned #videoMediaContainer .Camera {
 }
 
 /*
+ * Вертикальная ориентация (высота больше ширины) — лента сверху, крупное под
+ * ней во всю ширину (записка моба ВЕБУ-ПЛАНШЕТ §1, решение Ивана 30.11). Лента
+ * в 22 % слева давала на планшете плитки шириной ~176 px, а педагог крупно
+ * стоял маленьким посередине с пустотой сверху и снизу. Плитки 16:9 шириной
+ * 140–240 px — сколько влезет, не влезли — прокрутка вбок. Сверху ленте отступ
+ * под кнопку перевода и кружки говорящих. Альбомная — как была.
+ */
+:root {
+    --mm-strip-top: 72px; /* отступ под кнопку перевода и кружки */
+    --mm-strip-h: calc(var(--mm-strip-top) + 135px + 16px); /* плитка до 240 × 135 и поля */
+}
+@media (orientation: portrait) {
+    body.montemeet-strip.montemeet-pinned #videoMediaContainer {
+        top: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        width: 100% !important;
+        height: var(--mm-strip-h) !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        justify-content: flex-start !important;
+        gap: 8px !important;
+        overflow-x: auto !important;
+        overflow-y: hidden !important;
+        padding: var(--mm-strip-top) 10px 8px !important;
+        box-sizing: border-box !important;
+    }
+    body.montemeet-strip.montemeet-pinned #videoMediaContainer .Camera {
+        flex: 1 1 140px !important;
+        min-width: 140px !important;
+        max-width: 240px !important;
+        width: auto !important;
+        height: auto !important;
+        aspect-ratio: 16 / 9 !important;
+        margin: 0 !important;
+    }
+    body.montemeet-strip.montemeet-pinned #videoPinMediaContainer {
+        top: var(--mm-strip-h) !important;
+        left: 0 !important;
+        right: 0 !important;
+        width: 100% !important;
+        height: calc(100% - var(--mm-strip-h)) !important;
+    }
+}
+
+/*
  * Окошки в углу: своя картинка и — во время демонстрации — лицо того, кто её
  * ведёт. Сток в режиме фокуса гасит соседние плитки инлайновым display:none,
  * поэтому !important ниже возвращает нужные обратно.
@@ -611,5 +658,109 @@ body.montemeet-strip.montemeet-pinned #videoMediaContainer .Camera {
     .init-user select {
         margin-top: 8px !important;
         padding: 8px !important;
+    }
+}
+
+/*
+ * Сенсорные устройства без мыши (body.montemeet-touch ставит MontemeetRoles):
+ * панель кнопок всегда на виду (Иван, 01.12) и в том же порядке, что у
+ * приложения (записка моба ВЕБУ-ПЛАНШЕТ §6, решение Ивана 30.11): микрофон,
+ * камера, переключение камеры, чат, участники, файл, показ экрана, вид,
+ * настройки со стрелкой, выход — последним. Звук компьютера (его в
+ * приложении нет) — рядом с показом экрана, с которым он и связан.
+ */
+body.montemeet-touch #bottomButtons > #startAudioSplit { order: 1; }
+body.montemeet-touch #bottomButtons > #startVideoSplit { order: 2; }
+body.montemeet-touch #bottomButtons > #swapCameraButton { order: 3; }
+body.montemeet-touch #bottomButtons > #chatButton { order: 4; }
+body.montemeet-touch #bottomButtons > #participantsButton { order: 5; }
+body.montemeet-touch #bottomButtons > #raiseHandButton,
+body.montemeet-touch #bottomButtons > #lowerHandButton { order: 6; }
+body.montemeet-touch #bottomButtons > #montemeetFileShareBtn { order: 7; }
+body.montemeet-touch #bottomButtons > #startScreenButton,
+body.montemeet-touch #bottomButtons > #stopScreenButton { order: 8; }
+body.montemeet-touch #bottomButtons > #montemeetPcSoundBtn { order: 9; }
+body.montemeet-touch #bottomButtons > #montemeetSpeakerViewBtn { order: 10; }
+body.montemeet-touch #bottomButtons > #settingsSplit { order: 11; }
+body.montemeet-touch #bottomButtons > #exitDropdown { order: 12; }
+
+/* На планшете — в один ряд у всех ролей: «могут и должны быть в один ряд»
+   (Иван, 30.11). Влезает и в вертикальной. На телефоне перенос остаётся. */
+@media screen and (min-width: 600px) {
+    body.montemeet-touch.montemeet-teacher #bottomButtons,
+    body.montemeet-touch.montemeet-student #bottomButtons {
+        flex-wrap: nowrap !important;
+    }
+}
+
+/* Подпись имени на крупном видео стоит внизу справа, у самого края экрана, —
+   под панелью кнопок. Пока панель пряталась, это было незаметно; на сенсорных
+   она теперь на виду всегда, и подпись наползала на кнопку выхода (стенд
+   01.12). Поднимаем над панелью: закреплённое и крупное «один на один». */
+body.montemeet-touch #videoPinMediaContainer .username,
+body.montemeet-touch #videoMediaContainer [focus-mode] .username {
+    bottom: 64px !important;
+}
+
+/* Сетка на сенсорных — над панелью (решение Ивана 04.10: на уроке музыки внизу
+   кадра руки и инструмент). Контейнер сетки у стока во всю высоту; пока панель
+   пряталась, это не мешало, а теперь она на виду всегда, и нижний ряд уходил
+   под неё (стенд 01.12, вертикальная). Только сетка: закреплённое и крупное
+   «один на один» вписаны целиком, и панель ложится на их пустые поля. */
+body.montemeet-touch:not(.montemeet-pinned) #videoMediaContainer:not(:has([focus-mode])) {
+    height: calc(100% - 76px) !important;
+}
+
+/* Превью своей камеры перед входом на планшете — в соотношении сторон камеры
+   и настолько высоким, насколько позволяет экран: не выше 55 % и так, чтобы
+   остальная карточка помещалась без прокрутки (записка моба ВЕБУ-ПЛАНШЕТ §3,
+   решение Ивана 30.11). Было — 240 px высотой (а на невысоких экранах 150), и
+   стоячая камера выходила узкой полоской. Соотношение ставит MontemeetRoles
+   (--mm-prev-ratio), ширина — меньшее из ширины карточки и «высота ×
+   соотношение». Карточка — колонка до 560 px, как у приложения.
+
+   Телефон не трогаем: там экран низкий, и правка 14.08 держит поле имени и
+   кнопку на виду, прокручивая содержимое. На планшете эта же правка
+   (содержимое не выше 46 % экрана) уводила кнопки и списки под превью
+   (стенд 01.12) — снимаем её и считаем от реального остатка: всё, что не
+   превью, — около 500 px. */
+@media screen and (min-width: 600px) and (min-height: 600px) {
+    body.montemeet-touch .init-video-container {
+        display: flex !important;
+        justify-content: center !important;
+    }
+    body.montemeet-touch .init-video-container video {
+        --mm-prev-h: min(55vh, calc(94vh - 500px));
+        height: auto !important;
+        width: min(100%, calc(var(--mm-prev-h) * var(--mm-prev-ratio, 1.7778))) !important;
+        aspect-ratio: var(--mm-prev-ratio, 16 / 9) !important;
+        max-height: none !important;
+    }
+}
+@media screen and (min-width: 600px) and (max-width: 1024px) and (min-height: 600px) {
+    body.montemeet-touch .swal2-popup.init-modal-size {
+        width: min(560px, 94vw) !important;
+    }
+    body.montemeet-touch .swal2-popup.init-modal-size .swal2-html-container {
+        max-height: calc(94vh - 190px) !important;
+    }
+}
+
+/* Крупное видео вписано целиком — щипком (свести пальцы) или двойным щелчком,
+   записка моба ВЕБУ-ПЛАНШЕТ §4. Сток ставит вписывание прямо на элемент
+   (var(--videoObjFit), «заполнить»), поэтому !important. */
+body.montemeet-fit-big #videoMediaContainer [focus-mode] video {
+    object-fit: contain !important;
+}
+
+/* Планшет: кнопки собраны по центру, а не растянуты по ширине с равными
+   промежутками (Иван, 01.12: «должны быть собраны по центру, как на
+   планшете»). Растягивание — правка 09.08 для телефона, где кнопки так легче
+   попадать пальцем; на широком экране оно разносит их по краям. */
+@media screen and (min-width: 600px) {
+    body.montemeet-touch.montemeet-teacher #bottomButtons,
+    body.montemeet-touch.montemeet-student #bottomButtons {
+        justify-content: center !important;
+        gap: 10px !important;
     }
 }

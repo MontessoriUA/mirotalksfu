@@ -1643,6 +1643,60 @@ const MontemeetLayout = (() => {
         }
     })();
 
+    // ---------- крупное видео: вписать целиком / заполнить ----------
+    //
+    // Записка моба ВЕБУ-ПЛАНШЕТ §4, решение Ивана 30.11: урок один на один в
+    // вертикальной — от альбомного видео собеседника при заполнении остаётся
+    // треть ширины, руки и инструмент уходят за край. Свести пальцы на крупном
+    // видео — кадр вписывается целиком (поля сверху и снизу), развести — снова
+    // заполняет экран. По умолчанию — заполняет, как было. На компьютере — то же
+    // двойным щелчком. Закреплённое и показ экрана и так вписаны целиком —
+    // жест касается только крупного «во весь экран» (фокуса). Выбор держится на
+    // всю встречу: собеседник сменился — вид остаётся, какой выбрали.
+    let fitBig = false;
+    function setFitBig(on) {
+        if (fitBig === !!on) return;
+        fitBig = !!on;
+        document.body.classList.toggle('montemeet-fit-big', fitBig);
+    }
+    const bigTileOf = (el) => el?.closest?.('#videoMediaContainer [focus-mode]') || null;
+    const fingerGap = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    let pinchFrom = 0;
+    document.addEventListener(
+        'touchstart',
+        (e) => {
+            pinchFrom = e.touches.length === 2 && bigTileOf(e.target) ? fingerGap(e.touches) : 0;
+        },
+        { passive: true, capture: true }
+    );
+    document.addEventListener(
+        'touchmove',
+        (e) => {
+            if (!pinchFrom || e.touches.length !== 2) return;
+            // страницу не масштабируем: iOS пропускает щипок мимо запрета в шаблоне
+            e.preventDefault();
+            const gap = fingerGap(e.touches);
+            if (gap < pinchFrom * 0.8) {
+                setFitBig(true);
+                pinchFrom = 0;
+            } else if (gap > pinchFrom * 1.25) {
+                setFitBig(false);
+                pinchFrom = 0;
+            }
+        },
+        { passive: false, capture: true }
+    );
+    document.addEventListener('touchend', () => (pinchFrom = 0), { passive: true, capture: true });
+    // Safari ведёт масштаб своим жестом — на крупном видео он наш
+    document.addEventListener('gesturestart', (e) => bigTileOf(e.target) && e.preventDefault(), { capture: true });
+    document.addEventListener(
+        'dblclick',
+        (e) => {
+            if (bigTileOf(e.target)) setFitBig(!fitBig);
+        },
+        true
+    );
+
     return {
         current,
         isFocused,
@@ -1655,6 +1709,7 @@ const MontemeetLayout = (() => {
         syncPinnedClass,
         managedRoom,
         isMyTwin, // свои же копии: их не показываем крупно и не даём себя забанить
+        fitBig: () => fitBig, // крупное вписано целиком (щипок / двойной щелчок)
         view: () => speakerView, // текущий режим вида педагога (регрессии, отладка)
         speaker: () => dom, // кого раскладка считает выступающим (регрессии, отладка)
         sharing: () => !!myScreenVideo(), // веду ли я демонстрацию экрана

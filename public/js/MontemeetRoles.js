@@ -1464,11 +1464,60 @@ const MontemeetRoles = (() => {
         }
     }
 
+    // На сенсорных устройствах без мыши панель и подписи не прячутся вовсе
+    // (Иван, 01.12): навести на них нечем, и спрятанная панель для пальца —
+    // это панель, которую надо сперва найти. Включаем стоковое «кнопки всегда
+    // видны» — только в памяти, без сохранения, — а сам переключатель в
+    // настройках там прячем: выключать нечего.
+    const TOUCH_ONLY = (() => {
+        try {
+            return window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+        } catch (e) {
+            return false;
+        }
+    })();
+    if (TOUCH_ONLY) document.body.classList.add('montemeet-touch');
+    function keepBarOnTouch() {
+        if (!TOUCH_ONLY) return;
+        try {
+            if (typeof isButtonsBarOver !== 'undefined' && !isButtonsBarOver) isButtonsBarOver = true;
+            if (typeof isKeepButtonsVisible !== 'undefined') isKeepButtonsVisible = true;
+            if (typeof localStorageSettings !== 'undefined' && localStorageSettings && !localStorageSettings.keep_buttons_visible)
+                localStorageSettings.keep_buttons_visible = true;
+            const bar = document.getElementById('bottomButtons');
+            // открытый чат или список на узком экране прячет панель сам — не мешаем
+            if (bar && bar.style.display === 'none' && !document.body.classList.contains('montemeet-panel-open')) {
+                bar.style.display = 'flex';
+                if (typeof toggleClassElements === 'function') toggleClassElements('username', 'flex');
+                if (typeof isButtonsVisible !== 'undefined') isButtonsVisible = true;
+            }
+            const sw = document.getElementById('switchKeepButtonsVisible');
+            const row = sw?.closest('tr');
+            if (row && row.style.display !== 'none') row.style.display = 'none';
+        } catch (e) {
+            /* сток ещё не поднялся — следующий тик */
+        }
+    }
+
+    // Превью своей камеры перед входом — в соотношении сторон самой камеры
+    // (записка моба ВЕБУ-ПЛАНШЕТ §3, решение Ивана 30.11): в вертикальной камера
+    // стоячая, и превью должно быть стоячим, а не полоской. Соотношение знает
+    // только видео — отдаём его стилю переменной; размеры считает CSS.
+    function syncPrejoinRatio() {
+        if (!TOUCH_ONLY) return;
+        const v = document.getElementById('initVideo');
+        if (!v || !v.videoWidth || !v.videoHeight) return;
+        const r = (v.videoWidth / v.videoHeight).toFixed(4);
+        if (v.style.getPropertyValue('--mm-prev-ratio') !== r) v.style.setProperty('--mm-prev-ratio', r);
+    }
+
     // Панель кнопок то показывается, то прячется. Отмечаем её состояние на body:
     // по нему CSS поднимает своё превью над панелью и — главное — запрещает
     // нажатия по невидимой панели, иначе тап по пустому месту внизу экрана
     // выключал камеру (Иван, 2026-08-09).
     setInterval(() => {
+        keepBarOnTouch();
+        syncPrejoinRatio();
         groomPeerTiles();
         // Панель чата закрывают и стоковым крестиком, а класс «панель открыта»
         // снимал только наш обработчик — после этого вёрстка прятала нижний
