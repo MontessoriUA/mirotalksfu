@@ -306,9 +306,18 @@ class Session {
                 // Готовый голос: снимать образец на уроке не нужно, и задержки
                 // от этого нет. Модель сверяем: голос привязан к ней, и после
                 // смены модели старый не подойдёт (26.11).
+                //
+                // Идентификатор — в audio.output.voice, а не в session.voice
+                // (заход 01.12: Иван слышал вместо своего голоса женский Tina).
+                // С 27.11 в настройке есть audio (ход разговора), и поставщик
+                // заполняет audio.output.voice своим умолчанием Tina — оно и
+                // звучит, а session.voice молча пропускается. Зонд 01.12
+                // (montemeet-app tools/golos_klon_zond.cjs): id в session.voice —
+                // подтверждение «output.voice: Tina», тон 300 Гц, как у Tina;
+                // id в audio.output.voice — подтверждён он, тон 175 Гц.
                 session.enable_voice_clone = true;
                 session.voice_clone_options = { frequency: 'never' };
-                session.voice = this.readyVoice.id;
+                session.audio.output = { voice: this.readyVoice.id };
             } else if (this.voice === 'clone') {
                 // Голос снимается с речи говорящего один раз, в начале сессии.
                 // Сначала стояло 'always' — снимать перед каждым ответом; на
@@ -351,11 +360,23 @@ class Session {
                 return;
             }
             switch (m.type) {
-                case 'session.updated':
+                case 'session.updated': {
                     clearTimeout(this.readyTimer);
                     this.ready = true;
+                    // Голос поставщик не проверяет и не отвергает — смотрим, какой
+                    // он подтвердил. Готовый голос не встал — пишем: на слух это
+                    // «женский вместо своего» (01.12).
+                    const echoed = m.session?.audio?.output?.voice;
+                    if (this.voice === 'clone' && this.readyVoice && echoed !== this.readyVoice.id) {
+                        this.log?.warn('[Translate] поставщик не взял готовый голос', {
+                            room: this.roomId,
+                            from: this.fromName,
+                            'звучит': echoed || '?',
+                        });
+                    }
                     for (const chunk of this.queued.splice(0, this.queued.length)) this.push(chunk);
                     break;
+                }
                 case 'conversation.item.input_audio_transcription.delta':
                 case 'conversation.item.input_audio_transcription.completed': {
                     const text = m.transcript || m.delta || '';
