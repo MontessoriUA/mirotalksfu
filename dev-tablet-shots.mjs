@@ -19,17 +19,25 @@ const PUB = new URL('./public/', import.meta.url).pathname;
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
 const IPAD_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5.2 Safari/605.1.15';
 const PORTRAIT = { width: 820, height: 1180 };
+const PHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1';
+const PHONE = { width: 390, height: 844 };
 const LANDSCAPE = { width: 1180, height: 820 };
 const flags = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--mute-audio', '--ignore-certificate-errors'];
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, acceptInsecureCerts: true, args: flags });
 
-async function open(name, { tablet = false, size = PORTRAIT, join = true } = {}) {
+async function open(name, { tablet = false, phone = false, size = PORTRAIT, join = true } = {}) {
     const ctx = await browser.createBrowserContext();
     const page = await ctx.newPage();
-    await page.setUserAgent(tablet ? IPAD_UA : UA);
-    await page.setViewport(tablet ? { ...size, hasTouch: true, isMobile: false } : { width: 1280, height: 800 });
-    if (tablet) {
+    await page.setUserAgent(phone ? PHONE_UA : tablet ? IPAD_UA : UA);
+    await page.setViewport(
+        phone
+            ? { ...PHONE, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }
+            : tablet
+              ? { ...size, hasTouch: true, isMobile: false }
+              : { width: 1280, height: 800 },
+    );
+    if (tablet || phone) {
         const cdp = await page.createCDPSession();
         await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'pointer', value: 'coarse' }, { name: 'hover', value: 'none' }] });
@@ -69,6 +77,69 @@ async function shot(p, file, size) {
         return { рядов: rows.size, кнопки: btns.map((b) => b.id || b.className.split(' ')[0]).join(' ') };
     });
     console.log('снимок', file, bar ? JSON.stringify(bar) : '');
+    if (process.env.LABELS === '1') {
+        const labels = await p.page.evaluate(() =>
+            [...document.querySelectorAll('.username')]
+                .filter((el) => el.getBoundingClientRect().width > 0)
+                .map((el) => {
+                    const r = el.getBoundingClientRect();
+                    return `${el.textContent.trim().slice(0, 14)} x${Math.round(r.left)}–${Math.round(r.right)} y${Math.round(r.top)}–${Math.round(r.bottom)}`;
+                }),
+        );
+        const bb = await p.page.evaluate(() => {
+            const r = document.getElementById('bottomButtons')?.getBoundingClientRect();
+            const pip = document.querySelector('.montemeet-self-pip, .montemeet-self')?.getBoundingClientRect();
+            return {
+                панель: r ? `y${Math.round(r.top)}–${Math.round(r.bottom)}` : '',
+                своё: pip ? `x${Math.round(pip.left)}–${Math.round(pip.right)} y${Math.round(pip.top)}–${Math.round(pip.bottom)}` : '',
+                отступ: getComputedStyle(document.documentElement).getPropertyValue('--mm-bar-space'),
+            };
+        });
+        console.log('  подписи', file, JSON.stringify(labels), JSON.stringify(bb));
+    }
+    if (process.env.TILES === '1') await tileBarsVsTranslate(p, file);
+}
+
+// Кнопка перевода против кнопок плитки: касаемся каждой видимой плитки по
+// очереди и смотрим, не легла ли её полоса под кнопку перевода или тумблер.
+async function tileBarsVsTranslate(p, file) {
+    const tiles = await p.page.evaluate(() =>
+        [...document.querySelectorAll('.videoMenuBar')]
+            .map((bar) => {
+                const tile = bar.classList.contains('mobile-floating')
+                    ? document.getElementById(bar.id.replace(/__vb$/, '')) || null
+                    : bar.parentElement;
+                const r = tile && tile.getBoundingClientRect();
+                return r && r.width > 20 && r.height > 20 ? { id: bar.id, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } : null;
+            })
+            .filter(Boolean),
+    );
+    const report = [];
+    for (const t of tiles) {
+        await p.page.touchscreen.tap(t.x, t.y);
+        await new Promise((r) => setTimeout(r, 700));
+        const res = await p.page.evaluate((id) => {
+            const bar = document.getElementById(id);
+            const btn = document.getElementById('mmTrBtn');
+            const quick = document.getElementById('mmTrQuick');
+            const vis = (el) => el && !el.hidden && getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0;
+            const hit = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+            if (!vis(bar)) return { id, полоса: 'не показалась' };
+            const r = bar.getBoundingClientRect();
+            const out = { id: id.slice(0, 18), полоса: [Math.round(r.top), Math.round(r.bottom)].join('–') };
+            if (vis(btn)) {
+                const b = btn.getBoundingClientRect();
+                out.кнопка = [Math.round(b.top), Math.round(b.bottom)].join('–');
+                out.накрывает = hit(r, b) || (vis(quick) && hit(r, quick.getBoundingClientRect()));
+            } else out.кнопка = 'нет';
+            out.dy = getComputedStyle(document.documentElement).getPropertyValue('--mm-tr-dy') || '0';
+            return out;
+        }, t.id);
+        report.push(res);
+        await p.page.touchscreen.tap(t.x, t.y);
+        await new Promise((r) => setTimeout(r, 400));
+    }
+    console.log('  плитки', file, JSON.stringify(report));
 }
 
 try {
@@ -169,6 +240,23 @@ try {
         await tapOn('#settingsExtraToggle');
         await z.page.screenshot({ path: path.join(OUT, 'menus-extra-L.png') });
         console.log('снимок menus-extra-L.png');
+    } else if (MODE === 'phone-student' || MODE === 'phone-teacher') {
+        // телефон: полоса кнопок плитки — во всю ширину вверху экрана
+        const teacher = MODE === 'phone-teacher';
+        const first = await open('Zal', { phone: teacher }); // в montemeet-smoke педагог — «Zal»
+        await delay(3000);
+        await open('Ученик Два');
+        const ph = teacher ? first : await open('Телефон', { phone: true });
+        await delay(12000);
+        await shot(ph, `${MODE}.png`);
+    } else if (MODE === 'solo-teacher') {
+        // урок вдвоём, педагог на планшете: собеседник крупно, его кнопки плитки — сверху
+        const t = await open('Zal', { tablet: true });
+        await delay(3000);
+        await open('Ученик Два');
+        await delay(10000);
+        await shot(t, 'solo-T-P.png');
+        await shot(t, 'solo-T-L.png', LANDSCAPE);
     } else if (MODE === 'solo') {
         const z = await open('Zal');
         await delay(3000);

@@ -1494,6 +1494,17 @@ const MontemeetRoles = (() => {
             const sw = document.getElementById('switchKeepButtonsVisible');
             const row = sw?.closest('tr');
             if (row && row.style.display !== 'none') row.style.display = 'none';
+            // Сколько места снизу занимает панель: на планшете — один ряд, на
+            // телефоне — два, и подпись имени, поднятая на ряд, ложилась на
+            // кнопки (стенд 01.12). Подписи и сетка берут отступ отсюда.
+            if (bar && bar.style.display !== 'none') {
+                const r = bar.getBoundingClientRect();
+                if (r.height > 0) {
+                    const space = Math.max(0, Math.ceil(window.innerHeight - r.top)) + 8 + 'px';
+                    const root = document.documentElement.style;
+                    if (root.getPropertyValue('--mm-bar-space') !== space) root.setProperty('--mm-bar-space', space);
+                }
+            }
         } catch (e) {
             /* сток ещё не поднялся — следующий тик */
         }

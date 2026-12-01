@@ -1117,9 +1117,10 @@ const MontemeetTranslate = (() => {
    подложке — виден и поверх светлого видео. Дорожку видно и выключенной. */
 #mmTrQuick {
     position: fixed; z-index: 2147483000;
-    top: calc(env(safe-area-inset-top, 0px) + 19px); right: 74px;
+    top: calc(env(safe-area-inset-top, 0px) + 19px + var(--mm-tr-dy, 0px)); right: 74px;
     padding: 4px; border: 0; border-radius: 19px; cursor: pointer;
     background: rgba(0,0,0,.5); display: block;
+    transition: top .2s;
 }
 #mmTrQuick[hidden] { display: none; }
 #mmTrQuick .mmTrTrack {
@@ -1135,7 +1136,7 @@ const MontemeetTranslate = (() => {
 #mmTrQuick[aria-disabled="true"] { opacity: .6; cursor: default; }
 #mmTrBtn {
     position: fixed; z-index: 2147483000;
-    top: calc(env(safe-area-inset-top, 0px) + 12px); right: 12px;
+    top: calc(env(safe-area-inset-top, 0px) + 12px + var(--mm-tr-dy, 0px)); right: 12px;
     width: 52px; height: 52px; border-radius: 50%; cursor: pointer;
     /* Светлый ореол: без него тёмная кнопка тонет в тёмной комнате (Иван, 24.11) */
     border: 1px solid rgba(255,255,255,.38);
@@ -1143,7 +1144,7 @@ const MontemeetTranslate = (() => {
     box-shadow: 0 0 0 3px rgba(255,255,255,.13), 0 6px 20px rgba(0,0,0,.45);
     backdrop-filter: blur(8px);
     display: flex; align-items: center; justify-content: center;
-    transition: background .18s, transform .12s;
+    transition: background .18s, transform .12s, top .2s;
 }
 #mmTrBtn:active { transform: scale(.94); }
 #mmTrBtn[data-on="1"] { background: #2f6df6; border-color: rgba(255,255,255,.55); }
@@ -1157,7 +1158,7 @@ const MontemeetTranslate = (() => {
 #mmTrBtn[data-open="1"]::before { content: '✕'; font-size: 20px; line-height: 1; }
 #mmTrPanel {
     position: fixed; z-index: 2147483000;
-    top: calc(env(safe-area-inset-top, 0px) + 72px); right: 12px;
+    top: calc(env(safe-area-inset-top, 0px) + 72px + var(--mm-tr-dy, 0px)); right: 12px;
     width: min(380px, calc(100vw - 24px));
     padding: 14px 16px 16px; border-radius: 16px;
     background: rgba(24,24,29,.94); color: #eceef2;
@@ -1202,7 +1203,9 @@ const MontemeetTranslate = (() => {
    длинный монолог переставал помещаться. */
 #mmTrSubs {
     position: fixed; z-index: 2147482000; left: 50%; transform: translateX(-50%);
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
+    /* не ниже верха панели кнопок: на сенсорных она видна всегда, на телефоне —
+       в два ряда (--mm-bar-space ставит MontemeetRoles.js) */
+    bottom: max(calc(env(safe-area-inset-bottom, 0px) + 96px), calc(var(--mm-bar-space, 0px) + 12px));
     width: min(760px, calc(100vw - 32px));
     font-size: clamp(17px, 2.2vw, 22px); line-height: 1.4;
     pointer-events: none; opacity: 0; transition: opacity .18s;
@@ -2076,30 +2079,72 @@ const MontemeetTranslate = (() => {
         apply();
     }
 
-    // Кнопки плитки (полоса камера / микрофон / ⋮) появляются по касанию в её
-    // правом верхнем углу — а на сенсорных там же стоит кнопка перевода, и она
-    // их накрывала (стенд 01.12; на компьютере кнопка внизу слева). Пока полоса
-    // заходит под кнопку, кнопку и быстрый тумблер прячем — как в приложении,
-    // только по месту: в сетке полосы других плиток кнопку не прячут.
-    function overlapsTileBar() {
-        if (!ui || ui.btn.hidden) return false;
-        const b = ui.btn.getBoundingClientRect();
-        if (!b.width) return false;
-        for (const bar of document.querySelectorAll('.videoMenuBar')) {
-            if (bar.classList.contains('hidden')) continue;
-            const r = bar.getBoundingClientRect();
-            if (!r.width || !r.height || getComputedStyle(bar).display === 'none') continue;
-            if (r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top) return true;
-        }
-        return false;
-    }
-    setInterval(() => {
+    // Кнопки плитки (камера / микрофон / ⋮) появляются по касанию полосой у
+    // верхней грани плитки, а на телефоне — полосой во всю ширину вверху экрана.
+    // На сенсорных там же, справа сверху, стоит кнопка перевода — и она их
+    // накрывала (стенд 01.12). Прятать её на это время нельзя: пропавшая кнопка
+    // сбивает с толку (Иван, 01.12). Поэтому кнопку, тумблер и карточку
+    // опускаем ниже полосы — заранее, по раскладке, а не в миг касания: если
+    // верх какой-то плитки приходится на место кнопки, кнопка стоит под
+    // полосой этой плитки, пока раскладка такая. Где сверху свободно (лента в
+    // вертикальной начинается ниже кнопки), кнопка остаётся на своём месте.
+    // На компьютере кнопка внизу слева — там сдвиг не нужен.
+    // Высота полосы, пока она скрыта и её не измерить: кнопки 36 + поля по 8 + рамки;
+    // на стенде 01.12 — от 41 (телефон) до 56 (вдвоём на планшете). Берём с запасом,
+    // чтобы кнопка не вздрагивала, когда полоса появится.
+    const TILE_BAR_H = 56;
+    const DESK_SPOT = window.matchMedia('(min-width: 900px) and (hover: hover) and (pointer: fine)');
+    let trDy = 0;
+    function placeBelowTileBars() {
         if (!ui) return;
-        const under = overlapsTileBar();
-        const v = under ? 'hidden' : '';
-        if (ui.btn.style.visibility !== v) ui.btn.style.visibility = v;
-        if (ui.quick && ui.quick.style.visibility !== v) ui.quick.style.visibility = v;
-    }, 300);
+        let dy = 0;
+        const b = ui.btn.hidden || DESK_SPOT.matches ? null : ui.btn.getBoundingClientRect();
+        if (b && b.width) {
+            // место кнопки без сдвига — вместе с тумблером слева от неё
+            const top = b.top - trDy;
+            const bottom = b.bottom - trDy;
+            let left = b.left;
+            let right = b.right;
+            if (ui.quick && !ui.quick.hidden) {
+                const q = ui.quick.getBoundingClientRect();
+                if (q.width) {
+                    left = Math.min(left, q.left);
+                    right = Math.max(right, q.right);
+                }
+            }
+            const safeTop = Math.max(0, top - 12);
+            // У студента и на концерте полос плитки нет вовсе, у педагога — на
+            // своей плитке (Montemeet.css, `[id$='__vb']`): там и сдвигать незачем.
+            const body = document.body.classList;
+            const noBars = body.contains('montemeet-student') || body.contains('montemeet-concert');
+            let low = 0;
+            for (const bar of noBars ? [] : document.querySelectorAll('.videoMenuBar')) {
+                if (bar.closest('.montemeet-self')) continue;
+                const h = Math.max(TILE_BAR_H, bar.offsetHeight || 0);
+                let zl, zr, zt;
+                if (bar.classList.contains('mobile-floating')) {
+                    zl = 0;
+                    zr = window.innerWidth;
+                    zt = safeTop;
+                } else {
+                    const tile = bar.parentElement;
+                    const r = tile ? tile.getBoundingClientRect() : null;
+                    if (!r || !r.width || !r.height) continue;
+                    zl = r.left;
+                    zr = r.right;
+                    zt = r.top;
+                }
+                const zb = zt + h;
+                if (zl < right && zr > left && zt < bottom && zb > top) low = Math.max(low, zb);
+            }
+            if (low) dy = Math.ceil(low + 8 - top);
+        }
+        if (dy !== trDy) {
+            trDy = dy;
+            document.documentElement.style.setProperty('--mm-tr-dy', dy + 'px');
+        }
+    }
+    setInterval(placeBelowTileBars, 300);
 
     // кнопка слегка пульсирует, пока звучит перевод — видно, что он идёт
     function markVoice(active) {

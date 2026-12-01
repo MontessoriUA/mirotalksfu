@@ -699,7 +699,13 @@ body.montemeet-touch #bottomButtons > #exitDropdown { order: 12; }
    01.12). Поднимаем над панелью: закреплённое и крупное «один на один». */
 body.montemeet-touch #videoPinMediaContainer .username,
 body.montemeet-touch #videoMediaContainer [focus-mode] .username {
-    bottom: 64px !important;
+    bottom: var(--mm-bar-space, 64px) !important; /* высота панели — MontemeetRoles.js */
+}
+/* Вдвоём справа над панелью стоит своё окошко — подпись собеседника уходила
+   под него (стенд 01.12, телефон и планшет). Ей место слева. */
+body.montemeet-touch #videoMediaContainer [focus-mode] .username {
+    left: 0 !important;
+    right: auto !important;
 }
 
 /* Сетка на сенсорных — над панелью (решение Ивана 04.10: на уроке музыки внизу
@@ -708,7 +714,7 @@ body.montemeet-touch #videoMediaContainer [focus-mode] .username {
    под неё (стенд 01.12, вертикальная). Только сетка: закреплённое и крупное
    «один на один» вписаны целиком, и панель ложится на их пустые поля. */
 body.montemeet-touch:not(.montemeet-pinned) #videoMediaContainer:not(:has([focus-mode])) {
-    height: calc(100% - 76px) !important;
+    height: calc(100% - var(--mm-bar-space, 76px)) !important;
 }
 
 /* Превью своей камеры перед входом на планшете — в соотношении сторон камеры
