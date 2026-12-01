@@ -1485,10 +1485,9 @@ async function runToastScenario() {
     };
 }
 
-// Скрытый тулбар не должен ловить тот самый тап, которым его поднимают.
-// Воспроизводим ровно ту щель, из-за которой баг возвращался: между касанием и
-// кликом на телефоне проходят сотни миллисекунд, за это время наш опрос успевает
-// снять запрет нажатий — и клик приходит уже по появившейся кнопке.
+// Было: скрытый тулбар не должен ловить тот самый тап, которым его поднимают.
+// С 01.12 на сенсорных панель не прячется вовсе — сценарий проверяет, что она
+// всегда на виду (имя прежнее, чтобы не путать списки прогонов).
 async function runPhantomTapScenario() {
     const room = 'montemeet-group';
     const teacher = await launchPeer('Teacher', fixtures.silence, { room });
@@ -1546,28 +1545,23 @@ async function runPhantomTapScenario() {
     await delay(600);
     const whenVisible = await taps();
 
-    // а теперь — панель спрятана, бьём в то же место
+    // С 01.12 на сенсорных панель не прячется вовсе (решение Ивана: мыши нет,
+    // навигация должна быть видна всегда). Прежняя проверка — «касание по
+    // спрятанной панели не нажимает кнопку» — потеряла посылку: спрятанной
+    // панели на сенсорном больше не бывает, а спрятанную искусственно наш опрос
+    // возвращает сам за четверть секунды, и палец честно попадает в видимую
+    // кнопку. Проверяем новый договор: панель возвращается сама, без касания,
+    // и стоковое прятанье через 10 с её не уводит.
     await setBar('none');
-    await delay(500);
+    await delay(600);
+    const restoredItself = await barShown();
     await p.evaluate(() => {
         window.__mmTaps = 0;
     });
-    await p.touchscreen.touchStart(target.x, target.y);
-    // На сенсорном экране панель обязана появиться сразу: полупрозрачная и уже
-    // нажимаемая — это ровно то состояние, в которое попадал палец.
-    await delay(90);
-    const opacityAtReveal = await p.evaluate(
-        () => getComputedStyle(document.getElementById('bottomButtons')).opacity
-    );
-    await delay(310); // опрос успевает вернуть класс «панель видна»
-    // Здесь и проходит проверка на зубы: класс вернулся, значит CSS-запрет
-    // нажатий уже снят и клик пришёл бы по кнопке — не пропустить его может
-    // только сам заслон.
-    const cssGuardOpen = await p.evaluate(() => document.body.classList.contains('montemeet-bar-visible'));
-    await p.touchscreen.touchEnd();
-    await delay(600);
-    const whenHidden = await taps();
-    const revealed = await barShown();
+    await delay(11000); // сток прячет панель через 10 с без движения
+    const stillShown = await barShown();
+    const opacityLater = await p.evaluate(() => getComputedStyle(document.getElementById('bottomButtons')).opacity);
+    const strayTaps = await taps();
 
     await phone.browser.close();
     await teacher.browser.close();
@@ -1576,16 +1570,13 @@ async function runPhantomTapScenario() {
         scenario: 'phantom-tap',
         target,
         whenVisible,
-        whenHidden,
-        cssGuardOpen,
-        opacityAtReveal,
+        opacityLater,
         checks: {
             touchScreen: coarse, // без этого проверка ничего не значит
             controlPressed: whenVisible === 1,
-            barRevealed: revealed,
-            noFadeOnTouch: Number(opacityAtReveal) === 1,
-            cssGuardOpen, // запрет нажатий к моменту клика уже снят
-            phantomBlocked: whenHidden === 0,
+            restoredItself, // спрятали как сток — вернулась сама, без касания
+            noAutoHide: stillShown && Number(opacityLater) === 1,
+            noStrayTaps: strayTaps === 0, // и сама по себе ничего не нажала
         },
     };
 }
