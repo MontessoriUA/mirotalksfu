@@ -8,8 +8,10 @@
 //   off        — поставщик не настроен: событий перевода нет вовсе, комната
 //                работает как раньше;
 //   room       — комната не в списке разрешённых: перевод не включается;
-//   pair       — двое с разными языками: говорящему возвращается «что услышали»,
-//                слушателю — перевод текстом и голосом;
+//   pair       — ведущий и студент с разными языками: говорящему возвращается
+//                «что услышали», слушателю — перевод текстом и голосом;
+//   student-text — студенту студента только текст, ведущему голос (01.12);
+//   keep-own   — свой язык студента не затирается правкой педагога (01.12);
 //   for-all    — ведущий включает перевод обоим, студент такого права не имеет;
 //   same-lang  — у обоих один язык: сессия не открывается и деньги не тратятся;
 //   same-speech — говорящий перешёл на язык слушателя: перевод не дублирует
@@ -266,7 +268,9 @@ async function pair() {
     }
     const server = await startServer(live);
     try {
-        const a = await join(ROOM, 'TrRu');
+        // Говорит ведущий: с 01.12 студенту студента перевод идёт только
+        // текстом, голос — от ведущего и ведущему (сценарий student-text).
+        const a = await join(ROOM, PRESENTER);
         const b = await join(ROOM, 'TrZh');
         const ra = await a.c.emit('translateJoin', { lang: 'ru' }, true);
         const rb = await b.c.emit('translateJoin', { lang: 'zh' }, true);
@@ -390,6 +394,85 @@ async function forAll() {
     }
 }
 
+// Студенту студента — только текст (решение Ивана 01.12). Ведущий слушает по-
+// английски, студент А говорит по-русски, студент Б слушает по-китайски: ведущему
+// перевод голосом, Б — текстом без голоса. Ходит к поставщику (доли цента).
+async function studentText() {
+    const server = await startServer(live);
+    try {
+        const t = await join(ROOM, PRESENTER);
+        const a = await join(ROOM, 'PupilA');
+        const b = await join(ROOM, 'PupilB');
+        await t.c.emit('translateForAll', { on: true, me: 'en', others: 'ru' }, true);
+        await b.c.emit('translateJoin', { lang: 'zh' }, true); // Б выбрал себе китайский
+        await delay(500);
+        const chunks = pcmChunks();
+        for (const ch of chunks) {
+            a.c.emit('translateAudio', { audio: ch });
+            await delay(100);
+        }
+        // тишина в конце — поставщик закрывает фразу
+        const quiet = Buffer.alloc(3200).toString('base64');
+        for (let i = 0; i < 25; i++) {
+            a.c.emit('translateAudio', { audio: quiet });
+            await delay(100);
+        }
+        await delay(6000);
+        const got = (c, name, kind) =>
+            c.events.filter((e) => e.name === name && (!kind || e.data?.kind === kind)).length;
+        check('student-text', {
+            ведущемуГолос: got(t.c, 'translateVoice') > 0,
+            ведущемуТекст: got(t.c, 'translateText', 'translated') > 0,
+            студентуТекст: got(b.c, 'translateText', 'translated') > 0,
+            студентуБезГолоса: got(b.c, 'translateVoice') === 0,
+        });
+        t.c.close();
+        a.c.close();
+        b.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
+// Свой язык студента не затирается правкой педагога (найдено 01.12): педагог
+// меняет общий язык студента — у выбравшего себе свой остаётся свой. Вернулся к
+// общему — снова идёт за педагогом. Денег не стоит.
+async function keepOwn() {
+    const server = await startServer(live);
+    try {
+        const t = await join(ROOM, PRESENTER);
+        const a = await join(ROOM, 'PupilA');
+        const b = await join(ROOM, 'PupilB');
+        await t.c.emit('translateForAll', { on: true, me: 'ru', others: 'en' }, true);
+        // браузер, приняв язык от педагога, сам подтверждает его translateJoin
+        await a.c.emit('translateJoin', { lang: 'en' }, true);
+        await b.c.emit('translateJoin', { lang: 'en' }, true);
+        await b.c.emit('translateJoin', { lang: 'zh' }, true); // Б выбрал себе китайский
+        a.c.events.length = 0;
+        b.c.events.length = 0;
+        await t.c.emit('translateForAll', { on: true, me: 'ru', others: 'de' }, true);
+        const aOn = await a.c.wait('translateTurnOn', 3000);
+        const bState = await b.c.wait('translateState', 3000);
+        await delay(300);
+        const bOn = b.c.events.filter((e) => e.name === 'translateTurnOn').map((e) => e.data?.lang);
+        // Б вернулся к общему — следующая правка педагога снова его ведёт
+        await b.c.emit('translateJoin', { lang: 'de' }, true);
+        b.c.events.length = 0;
+        await t.c.emit('translateForAll', { on: true, me: 'ru', others: 'fr' }, true);
+        const bOn2 = await b.c.wait('translateTurnOn', 3000);
+        check('keep-own', {
+            общийСменилсяУА: aOn?.lang === 'de',
+            уБОстался: bOn.every((l) => l === 'zh') && bState?.lang === 'zh',
+            вернувшийсяИдётЗаПедагогом: bOn2?.lang === 'fr',
+        });
+        t.c.close();
+        a.c.close();
+        b.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
 async function sameLang() {
     const server = await startServer(live);
     try {
@@ -430,7 +513,17 @@ async function lobby() {
 
 // ---------- запуск ----------
 
-const all = { off, room, pair, 'for-all': forAll, 'same-lang': sameLang, 'same-speech': sameSpeech, lobby };
+const all = {
+    off,
+    room,
+    pair,
+    'for-all': forAll,
+    'same-lang': sameLang,
+    'same-speech': sameSpeech,
+    lobby,
+    'student-text': studentText,
+    'keep-own': keepOwn,
+};
 const only = process.argv[2];
 if (only && !all[only]) {
     console.error('Сценарии: ' + Object.keys(all).join(', '));

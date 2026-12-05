@@ -245,12 +245,17 @@ class Session {
         direction,
         voice,
         readyVoice,
+        textOnly,
         log,
         onText,
         onVoice,
         onFail,
     }) {
         this.voice = voice || 'clone';
+        // Только текст, без голоса: речь студента студенту (решение Ивана
+        // 01.12). Поставщик это умеет — зонд 01.12, TRANSLATE.md §12.2а:
+        // втрое дешевле и не занимает очередь голоса у слушателя.
+        this.textOnly = !!textOnly;
         this.roomId = roomId;
         this.fromId = fromId;
         this.fromName = fromName;
@@ -297,12 +302,16 @@ class Session {
             if (g) translation.corpus = { phrases: g };
 
             const session = {
-                output_modalities: ['text', 'audio'],
+                output_modalities: this.textOnly ? ['text'] : ['text', 'audio'],
                 translation,
                 audio: { input: { turn_detection: { type: TURN() } } },
             };
-            if (SPEECH_RATE() !== 1) session.speech_rate = SPEECH_RATE();
-            if (this.voice === 'clone' && this.readyVoice && this.readyVoice.model === model()) {
+            if (this.textOnly) {
+                // голоса нет — ни скорости, ни выбора голоса не нужно
+            } else if (SPEECH_RATE() !== 1) session.speech_rate = SPEECH_RATE();
+            if (this.textOnly) {
+                // см. выше
+            } else if (this.voice === 'clone' && this.readyVoice && this.readyVoice.model === model()) {
                 // Готовый голос: снимать образец на уроке не нужно, и задержки
                 // от этого нет. Модель сверяем: голос привязан к ней, и после
                 // смены модели старый не подойдёт (26.11).
@@ -395,6 +404,9 @@ class Session {
                     break;
                 }
                 case 'response.audio_transcript.delta':
+                // в сессии «только текст» перевод приходит этим событием, а не
+                // audio_transcript (зонд 01.12)
+                case 'response.text.delta':
                     if (m.delta && !this.sameAsTarget()) this.onText?.('translated', m.delta);
                     break;
                 case 'response.audio.delta':
@@ -518,6 +530,15 @@ function stateOf(roomId) {
             leadName: '',
             teacherLang: '',
             studentLang: '',
+            // Язык, который студент выбрал себе сам, — по имени, чтобы пережил
+            // переподключение. Раньше любая правка педагога в панели (язык
+            // студента, голос) раздавала всем студентам общий язык и затирала
+            // выбранный (найдено 01.12). Пустая строка — «без перевода».
+            own: new Map(), // имя -> язык
+            // Что сервер назначил студенту последним: браузер, приняв язык от
+            // педагога, сам присылает translateJoin с ним же — по этому и
+            // отличаем «принял назначенное» от «выбрал своё».
+            assigned: new Map(), // имя -> язык
         });
     }
     return roomsState.get(roomId);
@@ -546,13 +567,27 @@ function voiceFor(email, roomId) {
     };
 }
 
-// Кому нужен перевод речи этого участника: всем, у кого язык другой.
+// Кому нужен перевод речи этого участника и как. Переводим на каждый язык
+// остальных, отличный от его. Голосом — если говорит ведущий или среди
+// слушателей этого языка есть ведущий: перевод всегда в обе стороны, педагог
+// слышит студента. Студенту студента — только текстом (решение Ивана 01.12):
+// голос перевода у слушателя играется одной очередью, и перевод соседа вставал
+// бы перед переводом педагога — главное для студента запаздывало.
 function targetsFor(st, fromId) {
     const from = st.peers.get(fromId);
     if (!from) return [];
-    const out = new Set();
-    for (const [id, p] of st.peers) if (id !== fromId && p.lang && p.lang !== from.lang) out.add(p.lang);
-    return [...out];
+    const out = new Map(); // язык -> нужен ли голос
+    for (const [id, p] of st.peers) {
+        if (id === fromId || !p.lang || p.lang === from.lang) continue;
+        out.set(p.lang, out.get(p.lang) || !!from.presenter || !!p.presenter);
+    }
+    return [...out].map(([lang, voice]) => ({ lang, voice, key: `${fromId}->${lang}${voice ? '' : '#text'}` }));
+}
+
+// Язык студента при раздаче ведущим: свой, если выбрал сам, иначе общий.
+// Пустой свой — «без перевода»: такого не включаем.
+function studentLangOf(st, name, others) {
+    return st.own.has(name) ? st.own.get(name) : others;
 }
 
 function broadcastState(io, roomId) {
@@ -627,8 +662,11 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
     try {
         const st = roomsState.get(roomId);
         if (st && st.lead && st.peers.has(st.lead) && !st.peers.has(socket.id)) {
-            const lang = isPresenter?.() ? st.teacherLang : st.studentLang;
-            if (lang && langs().has(lang)) socket.emit('translateTurnOn', { lang });
+            const lang = isPresenter?.() ? st.teacherLang : studentLangOf(st, peerName, st.studentLang);
+            if (lang && langs().has(lang)) {
+                if (!isPresenter?.()) st.assigned.set(peerName, lang);
+                socket.emit('translateTurnOn', { lang });
+            }
         }
     } catch (e) {
         /* сокет уже ушёл */
@@ -643,6 +681,14 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
             return cb?.({ error: 'язык не разрешён', presenter: !!isPresenter?.() });
         }
         const st = stateOf(roomId);
+        // Студент выбрал не тот язык, что ему назначили, — это его выбор, и
+        // следующая правка педагога его не затрёт. Вернулся к общему — снова
+        // идёт за педагогом.
+        if (!isPresenter?.()) {
+            if (want === st.studentLang) st.own.delete(peerName);
+            else if (st.assigned.get(peerName) !== want) st.own.set(peerName, want);
+            st.assigned.set(peerName, want);
+        }
         st.peers.set(socket.id, { lang: want, name: peerName, presenter: !!isPresenter?.() });
         log?.info('[Translate] участник включил перевод', { room: roomId, peer: peerName, lang: want });
         broadcastState(io, roomId);
@@ -656,22 +702,21 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
         if (overLimit(st.sec)) return;
 
         const targets = targetsFor(st, socket.id);
+        const wanted = new Set(targets.map((t) => t.key));
 
         // Собеседник сменил язык — прежняя сессия больше не нужна. Раньше она
         // висела до таймаута поставщика («Response stream timeout», заход
-        // 24.11) и зря занимала подключение.
+        // 24.11) и зря занимала подключение. То же, когда сессия сменила вид:
+        // на этот язык пришёл педагог — нужен голос, ушёл — хватит текста.
         for (const [k, session] of st.sessions) {
-            if (!k.startsWith(`${socket.id}->`)) continue;
-            const target = k.slice(k.indexOf('->') + 2);
-            if (!targets.includes(target)) {
-                session.stop();
-                st.sessions.delete(k);
-                log?.info('[Translate] язык собеседника сменился, сессия закрыта', { room: roomId, target });
-            }
+            if (!k.startsWith(`${socket.id}->`) || wanted.has(k)) continue;
+            session.stop();
+            st.sessions.delete(k);
+            log?.info('[Translate] сессия больше не нужна, закрыта', { room: roomId, сессия: k.slice(k.indexOf('->') + 2) });
         }
 
-        for (const target of targets) {
-            const sessionKey = `${socket.id}->${target}`;
+        const fromPresenter = !!st.peers.get(socket.id)?.presenter;
+        for (const { lang: target, voice: withVoice, key: sessionKey } of targets) {
             let session = st.sessions.get(sessionKey);
             if (!session) {
                 // Голос этого педагога: «свой» — записанный заранее или по его
@@ -690,7 +735,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     room: roomId,
                     from: peerName,
                     'на язык': target,
-                    голос: isPresenter?.() ? teacherVoice.voice : st.voices.student,
+                    голос: withVoice ? (isPresenter?.() ? teacherVoice.voice : st.voices.student) : 'нет, только текст',
                     ход: TURN(),
                     скорость: SPEECH_RATE(),
                 });
@@ -708,6 +753,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     // записывал
                     readyVoice: isPresenter?.() ? teacherVoice.ready : null,
                     voice: isPresenter?.() ? teacherVoice.voice : st.voices.student,
+                    textOnly: !withVoice,
                     log,
                     onText: (kind, text) => {
                         for (const [id, p] of st.peers) {
@@ -720,8 +766,11 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                         if (kind === 'heard') io.to(socket.id).emit('translateText', { from: peerName, kind, text });
                     },
                     onVoice: (b64) => {
+                        // Голос — ведущим, а от ведущего — всем: студенту
+                        // студента только текст, даже если сессия голосовая
+                        // ради педагога того же языка.
                         for (const [id, p] of st.peers) {
-                            if (id !== socket.id && p.lang === target) {
+                            if (id !== socket.id && p.lang === target && (fromPresenter || p.presenter)) {
                                 io.to(id).emit('translateVoice', { from: peerName, audio: b64 });
                             }
                         }
@@ -829,7 +878,10 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
         const room = peersInRoom?.() || [];
         const plan = new Map();
         for (const p of room) {
-            const lang = p.id === socket.id || p.presenter ? me : others;
+            const teacherSide = p.id === socket.id || p.presenter;
+            // студенту — его собственный выбор, если он есть, иначе общий
+            const lang = teacherSide ? me : studentLangOf(st, p.name, others);
+            if (!teacherSide && lang) st.assigned.set(p.name, lang);
             if (lang && langs().has(lang)) plan.set(p.id, { lang, name: p.name, presenter: !!p.presenter });
         }
         // то, что браузер прислал поимённо, имеет приоритет
