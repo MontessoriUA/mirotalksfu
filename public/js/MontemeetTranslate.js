@@ -1062,6 +1062,15 @@ const MontemeetTranslate = (() => {
         uk: ['основні', 'інші'],
         en: ['main', 'more'],
     };
+    // Подписи метки языка в списке участников — на языке интерфейса: метка
+    // стоит среди стоковых строк, и русская подпись в украинском интерфейсе
+    // режет глаз (Иван, 05.12: «без перекладу»).
+    const CHIP_TEXT = {
+        uk: { none: 'без перекладу', title: 'Мова перекладу' },
+        ru: { none: 'без перевода', title: 'Язык перевода' },
+        en: { none: 'no translation', title: 'Translation language' },
+    };
+    const chipText = (k) => (CHIP_TEXT[uiLang()] || CHIP_TEXT.uk)[k];
     const uiLang = () => {
         const l = window.MontemeetI18n?.lang;
         return IN_UI[l] ? l : 'uk';
@@ -1210,11 +1219,11 @@ const MontemeetTranslate = (() => {
 /* Метка языка у студента в списке участников */
 .mmTrChip {
     position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none;
-    height: 24px; padding: 0 9px; margin-left: 6px; border-radius: 12px; vertical-align: middle;
-    background: #2f6df6; color: #fff; font: 600 11.5px/24px system-ui, -apple-system, "Segoe UI", sans-serif;
+    height: 24px; padding: 0 8px; margin-left: 4px; border-radius: 12px; vertical-align: middle;
+    background: #2f6df6; color: #fff; font: 600 11px/24px system-ui, -apple-system, "Segoe UI", sans-serif;
     white-space: nowrap;
 }
-.mmTrChip::after { content: '▾'; margin-left: 4px; opacity: .8; font-size: 9px; }
+.mmTrChip::after { content: '▾'; margin-left: 3px; opacity: .8; font-size: 9px; }
 .mmTrChip.mm-off { background: rgba(255,255,255,.14); color: rgba(255,255,255,.75); }
 .mmTrChip select {
     position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer;
@@ -1703,7 +1712,7 @@ const MontemeetTranslate = (() => {
             const src = teachSel.cloneNode(true);
             const none = document.createElement('option');
             none.value = '';
-            none.textContent = '— без перевода';
+            none.textContent = '— ' + chipText('none');
             src.insertBefore(none, src.firstChild);
             return src.innerHTML;
         };
@@ -1726,13 +1735,14 @@ const MontemeetTranslate = (() => {
                 if (!chip) {
                     chip = document.createElement('span');
                     chip.className = 'mmTrChip';
-                    chip.innerHTML = '<span class="mmTrChipText"></span><select aria-label="Язык перевода"></select>';
+                    chip.innerHTML = '<span class="mmTrChipText"></span><select></select>';
+                    chip.querySelector('select').setAttribute('aria-label', chipText('title'));
                     // строка участника по нажатию открывает личный чат — метке это ни к чему
                     chip.addEventListener('click', (e) => e.stopPropagation());
                     const sel = chip.querySelector('select');
                     sel.addEventListener('change', () => {
                         const want = sel.value;
-                        chip.querySelector('.mmTrChipText').textContent = want ? labelOf(want) : 'без перевода';
+                        chip.querySelector('.mmTrChipText').textContent = want ? labelOf(want) : chipText('none');
                         socket?.emit('translateFor', { id: chip.dataset.id, lang: want }, (r) => {
                             if (r && r.error) {
                                 note.textContent = 'не вышло: ' + r.error;
@@ -1757,8 +1767,8 @@ const MontemeetTranslate = (() => {
                 chip.classList.toggle('mm-off', !lang);
                 // Название полностью и на языке интерфейса педагога: в списке
                 // места хватает (Иван, 05.12; коды вроде «EN» путают — 01.12)
-                chip.querySelector('.mmTrChipText').textContent = lang ? labelOf(lang) : 'без перевода';
-                chip.title = 'Язык перевода';
+                chip.querySelector('.mmTrChipText').textContent = lang ? labelOf(lang) : chipText('none');
+                chip.title = chipText('title');
             }
         }
         ui.paintChoices = () => {
@@ -2210,7 +2220,11 @@ const MontemeetTranslate = (() => {
     function overlayOpen() {
         for (const id of OVERLAYS) {
             const el = document.getElementById(id);
-            if (!el || el.classList.contains('hidden')) continue;
+            if (!el) continue;
+            // Не по классу hidden: окно участников открывается классом show, а
+            // hidden при этом остаётся — на телефоне кнопка перевода оставалась
+            // поверх окна и накрывала его кнопки (стенд 05.12). Смотрим, видно ли.
+            if (getComputedStyle(el).display === 'none') continue;
             if (el.getBoundingClientRect().width > 0) return true;
         }
         // Swal оставляет свой контейнер в разметке и после закрытия, причём

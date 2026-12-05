@@ -75,9 +75,29 @@ const browser = await puppeteer.launch({
     acceptInsecureCerts: true,
     args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--mute-audio', '--ignore-certificate-errors'],
 });
-async function open(name) {
+// PHONE=1 — педагог с телефона (iPhone): список участников открывается из меню «ещё»
+async function open(name, phone = false) {
     const ctx = await browser.createBrowserContext();
     const page = await ctx.newPage();
+    if (phone) {
+        const ua =
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1';
+        const cdp = await page.createCDPSession();
+        await cdp.send('Emulation.setUserAgentOverride', { userAgent: ua, platform: 'iPhone' });
+        await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+        await cdp.send('Emulation.setEmulatedMedia', {
+            features: [
+                { name: 'pointer', value: 'coarse' },
+                { name: 'hover', value: 'none' },
+            ],
+        });
+        await page.setCookie({ name: 'mm_sso_tried', value: '1', url: BASE });
+        await page.goto(`${BASE}/join/${ROOM}?name=${encodeURIComponent(name)}&audio=1&video=1&notify=0`, {
+            waitUntil: 'networkidle2',
+            timeout: 45000,
+        });
+        return page;
+    }
     if (process.env.DEBUG)
         page.on('console', (m) => {
             if ((m.type() === 'error' && !/ICE|favicon/.test(m.text())) || /перевод|Translate|translate/.test(m.text()))
@@ -98,7 +118,7 @@ async function open(name) {
 }
 const results = {};
 try {
-    const t = await open(TEACHER);
+    const t = await open(TEACHER, process.env.PHONE === '1');
     await delay(2500);
     const a = await open('PupilA');
     const b = await open('PupilB');
@@ -157,13 +177,27 @@ try {
     // в список участников из панели
     await t.evaluate(() => document.getElementById('mmTrPeopleBtn').click());
     await delay(1500);
+    if (process.env.DEBUG)
+        console.log(
+            'окно списка:',
+            await t.evaluate(() => {
+                const c = document.getElementById('chatRoom');
+                const r = c?.getBoundingClientRect();
+                return {
+                    cls: c?.className,
+                    w: Math.round(r?.width || 0),
+                    btn: getComputedStyle(document.getElementById('mmTrBtn')).display,
+                    body: document.body.className,
+                };
+            })
+        );
     const chips = await t.evaluate(() =>
         [...document.querySelectorAll('#participantsList > li .mmTrChip')].map((c) => ({
             who: c.closest('li').dataset.toName,
             text: c.querySelector('.mmTrChipText').textContent,
         }))
     );
-    results.меткиУСтудентов = chips.length === 2 && chips.every((c) => c.text === 'без перевода');
+    results.меткиУСтудентов = chips.length === 2 && chips.every((c) => c.text === 'без перекладу');
     results.меток = chips.map((c) => `${c.who}:${c.text}`).join(' ');
 
     // Б — китайский
@@ -178,7 +212,7 @@ try {
         const li = [...document.querySelectorAll('#participantsList > li')].find((l) => l.dataset.toName === 'PupilB');
         return li?.querySelector('.mmTrChipText')?.textContent;
     });
-    await t.screenshot({ path: path.join(OUT, `tr-ui-${MODE}-list.png`) });
+    await t.screenshot({ path: path.join(OUT, `tr-ui-${MODE}${process.env.PHONE === '1' ? '-phone' : ''}-list.png`) });
     // для сравнения — строка без метки
     if (process.env.NOCHIP) {
         await t.evaluate(() => document.querySelectorAll('.mmTrChip').forEach((c) => (c.style.display = 'none')));
@@ -224,6 +258,18 @@ try {
         )
     );
     results.меткиПослеВключения = after.join(' ');
+    // кнопки микрофона, камеры и экрана стоят там же, где в стоке — сразу под
+    // статусом (Иван, 05.12: съехали вниз)
+    results.кнопкиНаМесте = await t.evaluate(() =>
+        [...document.querySelectorAll('#participantsList > li')]
+            .filter((li) => li.querySelector('.mmTrChip'))
+            .every((li) => {
+                const status = li.querySelector('.chat-peer-status-text, .about .status');
+                const btn = li.querySelector('.about-buttons button, .about-buttons i');
+                if (!status || !btn) return false;
+                return btn.getBoundingClientRect().top - status.getBoundingClientRect().bottom < 24;
+            })
+    );
     // метка — в одной строке с кнопками микрофона, камеры и экрана (Иван, 05.12)
     results.меткиВСтрокеКнопок = await t.evaluate(() =>
         [...document.querySelectorAll('#participantsList > li .mmTrChip')].every((c) => {
