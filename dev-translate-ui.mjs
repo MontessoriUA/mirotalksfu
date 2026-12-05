@@ -163,7 +163,7 @@ try {
             text: c.querySelector('.mmTrChipText').textContent,
         }))
     );
-    results.меткиУСтудентов = chips.length === 2 && chips.every((c) => c.text === '—');
+    results.меткиУСтудентов = chips.length === 2 && chips.every((c) => c.text === 'без перевода');
     results.меток = chips.map((c) => `${c.who}:${c.text}`).join(' ');
 
     // Б — китайский
@@ -179,6 +179,12 @@ try {
         return li?.querySelector('.mmTrChipText')?.textContent;
     });
     await t.screenshot({ path: path.join(OUT, `tr-ui-${MODE}-list.png`) });
+    // для сравнения — строка без метки
+    if (process.env.NOCHIP) {
+        await t.evaluate(() => document.querySelectorAll('.mmTrChip').forEach((c) => (c.style.display = 'none')));
+        await t.screenshot({ path: path.join(OUT, `tr-ui-${MODE}-list-nochip.png`) });
+        await t.evaluate(() => document.querySelectorAll('.mmTrChip').forEach((c) => (c.style.display = '')));
+    }
 
     if (process.env.DEBUG)
         for (const p of [a, b])
@@ -218,6 +224,16 @@ try {
         )
     );
     results.меткиПослеВключения = after.join(' ');
+    // метка — в одной строке с кнопками микрофона, камеры и экрана (Иван, 05.12)
+    results.меткиВСтрокеКнопок = await t.evaluate(() =>
+        [...document.querySelectorAll('#participantsList > li .mmTrChip')].every((c) => {
+            const btn = c.parentElement.querySelector('button, i');
+            if (!btn) return false;
+            const a = btn.getBoundingClientRect();
+            const b = c.getBoundingClientRect();
+            return Math.abs(a.top + a.height / 2 - (b.top + b.height / 2)) < 8;
+        })
+    );
 } finally {
     console.log(JSON.stringify(results, null, 1));
     await browser.close();

@@ -1062,29 +1062,6 @@ const MontemeetTranslate = (() => {
         uk: ['основні', 'інші'],
         en: ['main', 'more'],
     };
-    // Метки языка у студентов в списке участников — коротко и на языке
-    // интерфейса педагога: «Рус», «Англ», а не двухбуквенные коды — их путают
-    // (Иван, 01.12).
-    const SHORT = {
-        ru: {
-            de: 'Нем', fr: 'Фр', zh: 'Кит', ru: 'Рус', es: 'Исп', en: 'Англ', ar: 'Араб', pt: 'Порт',
-            id: 'Индон', it: 'Ит', ko: 'Кор', th: 'Тай', vi: 'Вьет', ja: 'Яп', tr: 'Тур', hi: 'Хинди',
-            ms: 'Малай', nl: 'Нид', ur: 'Урду', nb: 'Норв', sv: 'Швед', da: 'Дат', he: 'Иврит', fi: 'Фин',
-            pl: 'Пол', is: 'Исл', cs: 'Чеш', fil: 'Фил', fa: 'Перс', uk: 'Укр',
-        },
-        uk: {
-            de: 'Нім', fr: 'Фр', zh: 'Кит', ru: 'Рос', es: 'Ісп', en: 'Англ', ar: 'Араб', pt: 'Порт',
-            id: 'Індон', it: 'Іт', ko: 'Кор', th: 'Тай', vi: 'В’єт', ja: 'Яп', tr: 'Тур', hi: 'Гінді',
-            ms: 'Малай', nl: 'Нід', ur: 'Урду', nb: 'Норв', sv: 'Швед', da: 'Дан', he: 'Іврит', fi: 'Фін',
-            pl: 'Пол', is: 'Ісл', cs: 'Чес', fil: 'Філ', fa: 'Перс', uk: 'Укр',
-        },
-        en: {
-            de: 'Ger', fr: 'Fre', zh: 'Chi', ru: 'Rus', es: 'Spa', en: 'Eng', ar: 'Ara', pt: 'Por',
-            id: 'Indo', it: 'Ita', ko: 'Kor', th: 'Thai', vi: 'Viet', ja: 'Jpn', tr: 'Tur', hi: 'Hindi',
-            ms: 'Malay', nl: 'Dut', ur: 'Urdu', nb: 'Nor', sv: 'Swe', da: 'Dan', he: 'Heb', fi: 'Fin',
-            pl: 'Pol', is: 'Ice', cs: 'Cze', fil: 'Fil', fa: 'Per', uk: 'Ukr',
-        },
-    };
     const uiLang = () => {
         const l = window.MontemeetI18n?.lang;
         return IN_UI[l] ? l : 'uk';
@@ -1233,10 +1210,11 @@ const MontemeetTranslate = (() => {
 /* Метка языка у студента в списке участников */
 .mmTrChip {
     position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none;
-    min-width: 44px; height: 28px; padding: 0 10px; margin: 0 6px; border-radius: 14px;
-    background: #2f6df6; color: #fff; font: 600 12px/28px system-ui, -apple-system, "Segoe UI", sans-serif;
-    align-self: center;
+    height: 24px; padding: 0 9px; margin-left: 6px; border-radius: 12px; vertical-align: middle;
+    background: #2f6df6; color: #fff; font: 600 11.5px/24px system-ui, -apple-system, "Segoe UI", sans-serif;
+    white-space: nowrap;
 }
+.mmTrChip::after { content: '▾'; margin-left: 4px; opacity: .8; font-size: 9px; }
 .mmTrChip.mm-off { background: rgba(255,255,255,.14); color: rgba(255,255,255,.75); }
 .mmTrChip select {
     position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer;
@@ -1737,7 +1715,7 @@ const MontemeetTranslate = (() => {
             const readOnly = secondTeacher();
             for (const li of list.querySelectorAll(':scope > li')) {
                 const p = byId.get(li.id);
-                let chip = li.querySelector(':scope > .mmTrChip');
+                let chip = li.querySelector('.mmTrChip');
                 if (!p) {
                     chip?.remove();
                     continue;
@@ -1754,7 +1732,7 @@ const MontemeetTranslate = (() => {
                     const sel = chip.querySelector('select');
                     sel.addEventListener('change', () => {
                         const want = sel.value;
-                        chip.querySelector('.mmTrChipText').textContent = want ? SHORT[uiLang()][want] || want : '—';
+                        chip.querySelector('.mmTrChipText').textContent = want ? labelOf(want) : 'без перевода';
                         socket?.emit('translateFor', { id: chip.dataset.id, lang: want }, (r) => {
                             if (r && r.error) {
                                 note.textContent = 'не вышло: ' + r.error;
@@ -1762,7 +1740,10 @@ const MontemeetTranslate = (() => {
                             }
                         });
                     });
-                    li.insertBefore(chip, li.querySelector('.participant-list-dropdown-slot'));
+                    // В строку кнопок микрофона, камеры и экрана, справа от них:
+                    // строка участника не меняет высоты. Поставленная отдельно,
+                    // метка сталкивала эти кнопки вниз (Иван, 05.12).
+                    (li.querySelector('.about-buttons') || li).appendChild(chip);
                 }
                 chip.dataset.id = p.id;
                 const sel = chip.querySelector('select');
@@ -1774,8 +1755,10 @@ const MontemeetTranslate = (() => {
                 sel.value = lang;
                 sel.disabled = readOnly;
                 chip.classList.toggle('mm-off', !lang);
-                chip.querySelector('.mmTrChipText').textContent = lang ? SHORT[uiLang()][lang] || lang : '—';
-                chip.title = lang ? labelOf(lang) : 'без перевода';
+                // Название полностью и на языке интерфейса педагога: в списке
+                // места хватает (Иван, 05.12; коды вроде «EN» путают — 01.12)
+                chip.querySelector('.mmTrChipText').textContent = lang ? labelOf(lang) : 'без перевода';
+                chip.title = 'Язык перевода';
             }
         }
         ui.paintChoices = () => {
