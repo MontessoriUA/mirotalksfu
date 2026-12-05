@@ -539,6 +539,12 @@ function stateOf(roomId) {
             // педагога, сам присылает translateJoin с ним же — по этому и
             // отличаем «принял назначенное» от «выбрал своё».
             assigned: new Map(), // имя -> язык
+            // Кому переводить: всем студентам или выбранным (решение Ивана
+            // 01.12). «Выбранным» — только тем, кому педагог поставил язык в
+            // списке участников. На концерте умолчание «выбранным»: язык нужен
+            // одному-двум гостям, а не всему залу, и микрофоны выступающих
+            // переводчику ни к чему.
+            mode: montemeetProfiles.forRoom(roomId)?.roles === 'concert' ? 'selected' : 'all',
         });
     }
     return roomsState.get(roomId);
@@ -584,10 +590,38 @@ function targetsFor(st, fromId) {
     return [...out].map(([lang, voice]) => ({ lang, voice, key: `${fromId}->${lang}${voice ? '' : '#text'}` }));
 }
 
-// Язык студента при раздаче ведущим: свой, если выбрал сам, иначе общий.
-// Пустой свой — «без перевода»: такого не включаем.
+// Язык студента при раздаче ведущим: свой (выбрал сам или поставил ему педагог
+// в списке участников), иначе — общий, если переводим всем, и никакого, если
+// только выбранным. Пустой — «без перевода»: такого не включаем.
 function studentLangOf(st, name, others) {
-    return st.own.has(name) ? st.own.get(name) : others;
+    if (st.own.has(name)) return st.own.get(name);
+    return st.mode === 'all' ? others : '';
+}
+
+// Что видит педагог в списке участников: у каждого студента — язык, на который
+// его переводят сейчас или переведут при включении, и режим «всем / выбранным».
+// Шлём всем ведущим комнаты: метки в списке у второго педагога тоже нужны, пусть
+// и только для показа.
+function choicesFor(st, room) {
+    return {
+        mode: st.mode,
+        studentLang: st.studentLang,
+        on: !!st.lead && st.peers.has(st.lead),
+        people: room
+            .filter((p) => !p.presenter)
+            .map((p) => ({
+                id: p.id,
+                name: p.name,
+                lang: st.peers.get(p.id)?.lang ?? studentLangOf(st, p.name, st.studentLang) ?? '',
+                own: st.own.has(p.name),
+            })),
+    };
+}
+function broadcastChoices(io, roomId, room) {
+    const st = roomsState.get(roomId);
+    if (!st || !room) return;
+    const payload = choicesFor(st, room);
+    for (const p of room) if (p.presenter) io.to(p.id).emit('translateChoices', payload);
 }
 
 function broadcastState(io, roomId) {
@@ -654,6 +688,16 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
         /* сокет уже ушёл — ничего страшного */
     }
 
+    // Ведущим — кто в комнате и на каком языке; вошёл новый студент — и он в
+    // списке. Чуть позже: комната должна успеть записать вошедшего.
+    setTimeout(() => {
+        try {
+            broadcastChoices(io, roomId, peersInRoom?.() || []);
+        } catch (e) {
+            /* комнаты уже нет */
+        }
+    }, 800);
+
     // Перевод в комнате уже идёт — вошедшего включаем сразу, с выбором ведущего
     // перевода: педагогу — язык педагога, остальным — язык студента. Второй
     // педагог «при подключении получает выбор первого» (решение Ивана 27.11).
@@ -692,6 +736,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
         st.peers.set(socket.id, { lang: want, name: peerName, presenter: !!isPresenter?.() });
         log?.info('[Translate] участник включил перевод', { room: roomId, peer: peerName, lang: want });
         broadcastState(io, roomId);
+        if (!isPresenter?.()) broadcastChoices(io, roomId, peersInRoom?.() || []);
         cb?.({ ok: true, lang: want });
     });
 
@@ -862,6 +907,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
             st.lead = null;
             st.leadName = '';
             log?.info('[Translate] ведущий выключил перевод за всех', { room: roomId });
+            broadcastChoices(io, roomId, peersInRoom?.() || []);
             return cb?.({ ok: true, on: false });
         }
 
@@ -896,9 +942,85 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
             if (id !== socket.id) io.to(id).emit('translateTurnOn', { lang });
             set++;
         }
+        // Студент, которому по новому плану перевод не положен (выбранным —
+        // а он не выбран, или педагог поставил ему «без перевода»), выходит.
+        for (const p of room) {
+            if (p.presenter || plan.has(p.id) || !st.peers.has(p.id)) continue;
+            dropListener(st, p.id, 'педагог выключил вам перевод');
+        }
         broadcastState(io, roomId);
+        broadcastChoices(io, roomId, room);
         log?.info('[Translate] ведущий включил перевод за всех', { room: roomId, участников: set });
         cb?.({ ok: true, on: true, set });
+    });
+
+    // Убрать студента из перевода: его сессии закрыть, ему сказать.
+    function dropListener(st, id, reason) {
+        st.peers.delete(id);
+        for (const [k, s2] of st.sessions) {
+            if (!k.startsWith(`${id}->`)) continue;
+            s2.stop();
+            st.sessions.delete(k);
+        }
+        io.to(id).emit('translateState', { on: false, reason });
+    }
+
+    // Кому переводить: всем или выбранным (решение Ивана 01.12). Меняет ведущий
+    // перевода; при идущем переводе состав сразу пересобирается.
+    socket.on('translateMode', ({ mode } = {}, cb) => {
+        if (!isPresenter?.()) return cb?.({ error: 'только ведущий' });
+        if (mode !== 'all' && mode !== 'selected') return cb?.({ error: 'нет такого режима' });
+        const st = stateOf(roomId);
+        if (leadOther(st, socket.id)) return cb?.({ error: `перевод ведёт ${st.leadName}`, leadName: st.leadName });
+        st.mode = mode;
+        const room = peersInRoom?.() || [];
+        if (st.lead && st.peers.has(st.lead)) {
+            for (const p of room) {
+                if (p.presenter) continue;
+                const lang = studentLangOf(st, p.name, st.studentLang);
+                const was = st.peers.get(p.id);
+                if (lang && langs().has(lang)) {
+                    if (was?.lang === lang) continue;
+                    st.assigned.set(p.name, lang);
+                    st.peers.set(p.id, { lang, name: p.name, presenter: false });
+                    io.to(p.id).emit('translateTurnOn', { lang });
+                } else if (was) {
+                    dropListener(st, p.id, 'педагог выключил вам перевод');
+                }
+            }
+            broadcastState(io, roomId);
+        }
+        log?.info('[Translate] кому переводить', { room: roomId, режим: mode });
+        broadcastChoices(io, roomId, room);
+        cb?.({ ok: true, mode });
+    });
+
+    // Язык одному студенту — из списка участников (решение Ивана 01.12). Пустой
+    // язык — «без перевода». Помнится по имени, как и выбор самого студента, и
+    // действует и до включения перевода: включится — с ним.
+    socket.on('translateFor', ({ id, lang } = {}, cb) => {
+        if (!isPresenter?.()) return cb?.({ error: 'только ведущий' });
+        const st = stateOf(roomId);
+        if (leadOther(st, socket.id)) return cb?.({ error: `перевод ведёт ${st.leadName}`, leadName: st.leadName });
+        const room = peersInRoom?.() || [];
+        const who = room.find((p) => p.id === id);
+        if (!who || who.presenter) return cb?.({ error: 'нет такого студента' });
+        const want = String(lang || '').trim();
+        if (want && !langs().has(want)) return cb?.({ error: 'язык не разрешён' });
+        st.own.set(who.name, want);
+        if (st.lead && st.peers.has(st.lead)) {
+            if (want) {
+                st.assigned.set(who.name, want);
+                st.peers.set(who.id, { lang: want, name: who.name, presenter: false });
+                io.to(who.id).emit('translateTurnOn', { lang: want });
+            } else if (st.peers.has(who.id)) {
+                dropListener(st, who.id, 'педагог выключил вам перевод');
+            }
+            broadcastState(io, roomId);
+        }
+        log?.info('[Translate] язык студенту', { room: roomId, кому: who.name, язык: want || 'без перевода' });
+        broadcastChoices(io, roomId, room);
+        cb?.({ ok: true, id: who.id, lang: want });
     });
 
     const leave = () => {
@@ -920,13 +1042,28 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
             st.leadName = next ? next[1].name : '';
             log?.info('[Translate] ведение перевода перешло', { room: roomId, от: peerName, к: st.leadName || 'никому' });
         }
-        if (st.peers.size === 0) roomsState.delete(roomId);
+        // Состояние комнаты забываем, только когда в ней никого не осталось:
+        // иначе с ним пропадали бы языки, поставленные студентам, и режим
+        // «выбранным» — например, когда педагог на минуту переподключился.
+        const others = (peersInRoom?.() || []).filter((p) => p.id !== socket.id);
+        if (st.peers.size === 0 && others.length === 0) roomsState.delete(roomId);
         else broadcastState(io, roomId);
         log?.info('[Translate] участник вышел', { room: roomId, peer: peerName });
     };
 
     socket.on('translateLeave', leave);
     socket.on('disconnect', leave);
+    // ушёл студент — из списков ведущих его тоже убрать (комната удаляет его чуть
+    // позже нашего обработчика)
+    socket.on('disconnect', () => {
+        setTimeout(() => {
+            try {
+                broadcastChoices(io, roomId, peersInRoom?.() || []);
+            } catch (e) {
+                /* комнаты уже нет */
+            }
+        }, 800);
+    });
 }
 
 module.exports = { enabled, allowedRoom, register, maxSec, langs };

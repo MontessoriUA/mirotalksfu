@@ -473,6 +473,98 @@ async function keepOwn() {
     }
 }
 
+// «Выбранным» (решение Ивана 01.12): педагог ставит язык одному студенту в списке
+// участников, включает перевод — перевод получает только он. Педагогу приходит
+// список студентов с языками. Денег не стоит.
+async function selected() {
+    const server = await startServer(live);
+    try {
+        const t = await join(ROOM, PRESENTER);
+        const a = await join(ROOM, 'PupilA');
+        const b = await join(ROOM, 'PupilB');
+        await delay(1200);
+        const mode = await t.c.emit('translateMode', { mode: 'selected' }, true);
+        const forB = await t.c.emit('translateFor', { id: b.c.sid, lang: 'zh' }, true);
+        const denied = await a.c.emit('translateFor', { id: a.c.sid, lang: 'en' }, true).catch(() => ({ error: 'нет' }));
+        const r = await t.c.emit('translateForAll', { on: true, me: 'ru', others: 'en' }, true);
+        const bOn = await b.c.wait('translateTurnOn', 3000);
+        await delay(800);
+        const aOn = a.c.events.some((e) => e.name === 'translateTurnOn');
+        const choices = t.c.events.filter((e) => e.name === 'translateChoices').pop()?.data;
+        const of = (name) => choices?.people?.find((p) => p.name === name);
+        check('selected', {
+            режимПринят: mode?.ok === true && choices?.mode === 'selected',
+            языкОдномуПринят: forB?.ok === true,
+            студентуСтавитьНельзя: !!denied?.error,
+            включилось: r?.ok === true,
+            выбранномуПеревод: bOn?.lang === 'zh',
+            невыбранномуНет: !aOn,
+            педагогВидитЯзыки: of('PupilB')?.lang === 'zh' && of('PupilA')?.lang === '',
+        });
+        t.c.close();
+        a.c.close();
+        b.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
+// Язык одному при идущем переводе «всем»: педагог снимает студенту перевод —
+// тот выходит из перевода и узнаёт об этом; ставит снова — включается. Включение
+// заново после выключения сохраняет выбор. Денег не стоит.
+async function forOne() {
+    const server = await startServer(live);
+    try {
+        const t = await join(ROOM, PRESENTER);
+        const a = await join(ROOM, 'PupilA');
+        await t.c.emit('translateForAll', { on: true, me: 'ru', others: 'en' }, true);
+        await a.c.wait('translateTurnOn', 3000);
+        a.c.events.length = 0;
+        await t.c.emit('translateFor', { id: a.c.sid, lang: '' }, true);
+        const off = await a.c.wait('translateState', 3000);
+        a.c.events.length = 0;
+        await t.c.emit('translateFor', { id: a.c.sid, lang: 'de' }, true);
+        const back = await a.c.wait('translateTurnOn', 3000);
+        // выключили и включили снова — у студента его язык, а не общий
+        await t.c.emit('translateForAll', { on: false }, true);
+        a.c.events.length = 0;
+        await t.c.emit('translateForAll', { on: true, me: 'ru', others: 'en' }, true);
+        const again = await a.c.wait('translateTurnOn', 3000);
+        check('for-one', {
+            сняли: off?.on === false,
+            поставилиСнова: back?.lang === 'de',
+            послеВыключенияСвой: again?.lang === 'de',
+        });
+        t.c.close();
+        a.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
+// На концерте умолчание — «выбранным»: язык нужен одному-двум гостям, а не всему
+// залу. Денег не стоит.
+async function concertDefault() {
+    const server = await startServer({ ...live, TRANSLATE_ROOMS: 'spec-concert' });
+    try {
+        const z = await join('spec-concert', 'Zal');
+        const g = await join('spec-concert', 'Guest1');
+        await delay(1500);
+        const choices = z.c.events.filter((e) => e.name === 'translateChoices').pop()?.data;
+        const r = await z.c.emit('translateForAll', { on: true, me: 'uk', others: 'en' }, true).catch(() => null);
+        await delay(800);
+        check('concert-default', {
+            режимВыбранным: choices?.mode === 'selected',
+            гостюБезВыбораНеВключили: !g.c.events.some((e) => e.name === 'translateTurnOn'),
+            залВключил: r?.ok === true || !!r?.error,
+        });
+        z.c.close();
+        g.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
 async function sameLang() {
     const server = await startServer(live);
     try {
@@ -523,6 +615,9 @@ const all = {
     lobby,
     'student-text': studentText,
     'keep-own': keepOwn,
+    selected,
+    'for-one': forOne,
+    'concert-default': concertDefault,
 };
 const only = process.argv[2];
 if (only && !all[only]) {
