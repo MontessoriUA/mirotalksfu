@@ -92,10 +92,19 @@ const MontemeetTranslate = (() => {
     let roomStudentLang = '';
     // Второй педагог: я ведущий урока, но перевод ведёт другой. Тогда языки и
     // голоса комнаты — только показ, свой язык и тумблер — только себе.
-    const secondTeacher = () => iAmPresenter && roomLead === false && (on || roomOn);
+    //
+    // «Другой» — только названный (leadName). Включая перевод, педагог сперва
+    // включает его себе, и сервер тут же шлёт состояние с lead: false — ведущего
+    // ещё нет вовсе. Без имени панель принимала это за «ведёт другой» и не
+    // раздавала перевод студентам: с 27.11 включение из панели доходило только
+    // до самого педагога (стенд dev-translate-ui.mjs, 05.12).
+    const secondTeacher = () => iAmPresenter && roomLead === false && !!roomLeadName && (on || roomOn);
     // Есть ли у педагога заранее созданный голос и какой голос сервер считает
     // умолчанием. Приходит от сервера и может опередить панель.
     let lastOwnVoice = false;
+    // Кто из студентов на каком языке и кому переводим — присылает сервер
+    // ведущим (translateChoices): по нему метки в списке участников.
+    let choices = null;
     let lastServerVoice = '';
     let inited = false;
     let myLang = '';
@@ -756,6 +765,10 @@ const MontemeetTranslate = (() => {
         // Тому, кого педагог впускает из зала ожидания, обработчики достаются
         // только в момент впуска, а наши попытки к тому времени кончаются, и
         // кнопка не появляется вовсе (стенд 24.11).
+        socket.on('translateChoices', (d = {}) => {
+            choices = d;
+            ui?.paintChoices?.();
+        });
         socket.on('mmTranslateReady', (d = {}) => {
             if (d.presenter) iAmPresenter = true;
             if (Array.isArray(d.langs) && d.langs.length) keepLangs(d.langs);
@@ -1049,6 +1062,29 @@ const MontemeetTranslate = (() => {
         uk: ['основні', 'інші'],
         en: ['main', 'more'],
     };
+    // Метки языка у студентов в списке участников — коротко и на языке
+    // интерфейса педагога: «Рус», «Англ», а не двухбуквенные коды — их путают
+    // (Иван, 01.12).
+    const SHORT = {
+        ru: {
+            de: 'Нем', fr: 'Фр', zh: 'Кит', ru: 'Рус', es: 'Исп', en: 'Англ', ar: 'Араб', pt: 'Порт',
+            id: 'Индон', it: 'Ит', ko: 'Кор', th: 'Тай', vi: 'Вьет', ja: 'Яп', tr: 'Тур', hi: 'Хинди',
+            ms: 'Малай', nl: 'Нид', ur: 'Урду', nb: 'Норв', sv: 'Швед', da: 'Дат', he: 'Иврит', fi: 'Фин',
+            pl: 'Пол', is: 'Исл', cs: 'Чеш', fil: 'Фил', fa: 'Перс', uk: 'Укр',
+        },
+        uk: {
+            de: 'Нім', fr: 'Фр', zh: 'Кит', ru: 'Рос', es: 'Ісп', en: 'Англ', ar: 'Араб', pt: 'Порт',
+            id: 'Індон', it: 'Іт', ko: 'Кор', th: 'Тай', vi: 'В’єт', ja: 'Яп', tr: 'Тур', hi: 'Гінді',
+            ms: 'Малай', nl: 'Нід', ur: 'Урду', nb: 'Норв', sv: 'Швед', da: 'Дан', he: 'Іврит', fi: 'Фін',
+            pl: 'Пол', is: 'Ісл', cs: 'Чес', fil: 'Філ', fa: 'Перс', uk: 'Укр',
+        },
+        en: {
+            de: 'Ger', fr: 'Fre', zh: 'Chi', ru: 'Rus', es: 'Spa', en: 'Eng', ar: 'Ara', pt: 'Por',
+            id: 'Indo', it: 'Ita', ko: 'Kor', th: 'Thai', vi: 'Viet', ja: 'Jpn', tr: 'Tur', hi: 'Hindi',
+            ms: 'Malay', nl: 'Dut', ur: 'Urdu', nb: 'Nor', sv: 'Swe', da: 'Dan', he: 'Heb', fi: 'Fin',
+            pl: 'Pol', is: 'Ice', cs: 'Cze', fil: 'Fil', fa: 'Per', uk: 'Ukr',
+        },
+    };
     const uiLang = () => {
         const l = window.MontemeetI18n?.lang;
         return IN_UI[l] ? l : 'uk';
@@ -1179,6 +1215,34 @@ const MontemeetTranslate = (() => {
     padding: 7px 9px; font: inherit; max-width: 160px;
 }
 #mmTrPanel select:disabled { opacity: .55; }
+/* «Кому»: всем / выбранным — две кнопки-половинки */
+#mmTrPanel .mmTrSeg { display: inline-flex; border-radius: 9px; overflow: hidden; border: 1px solid rgba(255,255,255,.18); }
+#mmTrPanel .mmTrSeg button {
+    border: 0; padding: 6px 12px; font: inherit; font-size: 13px; color: #eceef2; cursor: pointer;
+    background: transparent;
+}
+#mmTrPanel .mmTrSeg button[aria-pressed="true"] { background: #2f6df6; color: #fff; }
+#mmTrPanel .mmTrSeg button:disabled { opacity: .55; cursor: default; }
+#mmTrPeopleBtn {
+    display: block; width: 100%; margin: 2px 0 10px; padding: 9px 12px; border-radius: 10px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.06); color: #eceef2;
+    font: inherit; font-size: 13px; text-align: left;
+}
+#mmTrPeopleBtn::after { content: '›'; float: right; opacity: .7; }
+#mmTrPeopleBtn[hidden], #mmTrWhomRow[hidden] { display: none; }
+/* Метка языка у студента в списке участников */
+.mmTrChip {
+    position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none;
+    min-width: 44px; height: 28px; padding: 0 10px; margin: 0 6px; border-radius: 14px;
+    background: #2f6df6; color: #fff; font: 600 12px/28px system-ui, -apple-system, "Segoe UI", sans-serif;
+    align-self: center;
+}
+.mmTrChip.mm-off { background: rgba(255,255,255,.14); color: rgba(255,255,255,.75); }
+.mmTrChip select {
+    position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer;
+    font-size: 16px; /* меньше 16 — iOS приближает страницу при выборе */
+}
+.mmTrChip select:disabled { cursor: default; }
 #mmTrPanel input[type="range"] { width: 120px; accent-color: #2f6df6; }
 .mmTrSwitch { position: relative; width: 46px; height: 27px; flex: none; }
 .mmTrSwitch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
@@ -1507,6 +1571,14 @@ const MontemeetTranslate = (() => {
             '</div>' +
             // Предмет урока: от него зависит глоссарий, который уходит
             // поставщику. Видит и меняет только педагог (Иван, 25.11).
+            // Кому переводить — всем студентам или выбранным; язык каждому —
+            // в списке участников (решение Ивана 01.12). Только педагогу.
+            '<div class="mmTrRow" id="mmTrWhomRow"><span>Кому</span>' +
+            '<span class="mmTrSeg" role="group" aria-label="Кому переводить">' +
+            '<button type="button" data-mode="all" aria-pressed="true">всем</button>' +
+            '<button type="button" data-mode="selected" aria-pressed="false">выбранным</button>' +
+            '</span></div>' +
+            '<button type="button" id="mmTrPeopleBtn">Участники и языки</button>' +
             // у студента, пока педагог не включил перевод, — объяснение вместо настроек
             '<div id="mmTrOff" hidden>Перевод не включён педагогом</div>' +
             // строка состояния стоит здесь, а не внизу: под ползунком громкости
@@ -1567,6 +1639,8 @@ const MontemeetTranslate = (() => {
         const note = panel.querySelector('#mmTrNote');
         const onRow = panel.querySelector('#mmTrOnRow');
         const whoEl = panel.querySelector('#mmTrWho');
+        const whomRow = panel.querySelector('#mmTrWhomRow');
+        const peopleBtn = panel.querySelector('#mmTrPeopleBtn');
 
         // «Мой язык» — та сторона, на которой я стою. Педагог правит обе,
         // студент только свою: педагог может ошибиться с языком (поставить
@@ -1585,6 +1659,9 @@ const MontemeetTranslate = (() => {
             voiceBox.teacher.hidden = !iAmPresenter;
             voiceBox.student.hidden = !iAmPresenter;
             if (onRow) onRow.hidden = !iAmPresenter; // включает перевод только педагог
+            whomRow.hidden = !iAmPresenter;
+            peopleBtn.hidden = !iAmPresenter;
+            for (const b of whomRow.querySelectorAll('button')) b.disabled = second;
             offEl.hidden = iAmPresenter || on || roomOn;
             note.hidden = !iAmPresenter && !on;
             const sw = panel.querySelector('#mmTrSign');
@@ -1619,6 +1696,107 @@ const MontemeetTranslate = (() => {
         } catch {
             /* приватный режим — просто значения по умолчанию */
         }
+
+        // «Кому»: всем или выбранным. Решает сервер — панель только просит и
+        // показывает то, что он подтвердил (translateChoices).
+        for (const b of whomRow.querySelectorAll('button')) {
+            b.onclick = () => {
+                if (!iAmPresenter || secondTeacher()) return;
+                socket?.emit('translateMode', { mode: b.dataset.mode }, (r) => {
+                    if (r && r.error) note.textContent = 'не вышло: ' + r.error;
+                });
+            };
+        }
+        // В список участников — из панели перевода (Иван, 01.12). На телефоне
+        // кнопка «участники» в меню «ещё», но нажимается так же.
+        peopleBtn.onclick = () => {
+            panel.hidden = true;
+            btn.dataset.open = '0';
+            const list = document.getElementById('participantsList');
+            const shown = list && list.getBoundingClientRect().width > 0;
+            if (!shown) document.getElementById('participantsButton')?.click();
+        };
+
+        // Метки языка у студентов в списке участников. Список сток перерисовывает
+        // целиком на каждый вход и выход — метки ставим заново после каждой
+        // перерисовки. Метка — короткое название; под ней прозрачный список
+        // выбора: касание открывает системный выбор (на телефоне — колесо).
+        const optionsHtml = () => {
+            const src = teachSel.cloneNode(true);
+            const none = document.createElement('option');
+            none.value = '';
+            none.textContent = '— без перевода';
+            src.insertBefore(none, src.firstChild);
+            return src.innerHTML;
+        };
+        function paintChips() {
+            const list = document.getElementById('participantsList');
+            if (!list) return;
+            const people = (allowed && iAmPresenter && choices?.people) || [];
+            const byId = new Map(people.map((p) => [p.id, p]));
+            const readOnly = secondTeacher();
+            for (const li of list.querySelectorAll(':scope > li')) {
+                const p = byId.get(li.id);
+                let chip = li.querySelector(':scope > .mmTrChip');
+                if (!p) {
+                    chip?.remove();
+                    continue;
+                }
+                // Пока перевод не включали, «всем» — это язык студента из панели
+                const lang =
+                    p.lang || (choices.mode === 'all' && !p.own && !choices.on ? studentSel.value : '');
+                if (!chip) {
+                    chip = document.createElement('span');
+                    chip.className = 'mmTrChip';
+                    chip.innerHTML = '<span class="mmTrChipText"></span><select aria-label="Язык перевода"></select>';
+                    // строка участника по нажатию открывает личный чат — метке это ни к чему
+                    chip.addEventListener('click', (e) => e.stopPropagation());
+                    const sel = chip.querySelector('select');
+                    sel.addEventListener('change', () => {
+                        const want = sel.value;
+                        chip.querySelector('.mmTrChipText').textContent = want ? SHORT[uiLang()][want] || want : '—';
+                        socket?.emit('translateFor', { id: chip.dataset.id, lang: want }, (r) => {
+                            if (r && r.error) {
+                                note.textContent = 'не вышло: ' + r.error;
+                                paintChips();
+                            }
+                        });
+                    });
+                    li.insertBefore(chip, li.querySelector('.participant-list-dropdown-slot'));
+                }
+                chip.dataset.id = p.id;
+                const sel = chip.querySelector('select');
+                const html = optionsHtml();
+                if (sel.dataset.html !== html) {
+                    sel.innerHTML = html;
+                    sel.dataset.html = html;
+                }
+                sel.value = lang;
+                sel.disabled = readOnly;
+                chip.classList.toggle('mm-off', !lang);
+                chip.querySelector('.mmTrChipText').textContent = lang ? SHORT[uiLang()][lang] || lang : '—';
+                chip.title = lang ? labelOf(lang) : 'без перевода';
+            }
+        }
+        ui.paintChoices = () => {
+            for (const b of whomRow.querySelectorAll('button')) {
+                b.setAttribute('aria-pressed', String(b.dataset.mode === (choices?.mode || 'all')));
+            }
+            paintChips();
+        };
+        const listEl = document.getElementById('participantsList');
+        if (listEl) {
+            let pending = 0;
+            new MutationObserver(() => {
+                // свои вставки меток тоже приходят сюда — склеиваем в один проход
+                if (pending) return;
+                pending = requestAnimationFrame(() => {
+                    pending = 0;
+                    paintChips();
+                });
+            }).observe(listEl, { childList: true });
+        }
+        ui.paintChoices();
 
         const signBtn = panel.querySelector('#mmTrSign');
 
