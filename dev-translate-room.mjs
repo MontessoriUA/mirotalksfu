@@ -565,6 +565,35 @@ async function concertDefault() {
     }
 }
 
+// Опустела комната — урок кончился: «выбранным» и языки студентов не переживают
+// его (прогон 05.12: «выбранным» осталось от прошлого урока). Денег не стоит.
+async function resetOnEmpty() {
+    const server = await startServer(live);
+    try {
+        const t = await join(ROOM, PRESENTER);
+        const a = await join(ROOM, 'PupilA');
+        await delay(1000);
+        await t.c.emit('translateMode', { mode: 'selected' }, true);
+        await t.c.emit('translateFor', { id: a.c.sid, lang: 'zh' }, true);
+        a.c.close(); // последним уходит студент — он не в переводе
+        await delay(300);
+        t.c.close();
+        await delay(2500);
+        const t2 = await join(ROOM, PRESENTER);
+        const a2 = await join(ROOM, 'PupilA');
+        await delay(1500);
+        const choices = t2.c.events.filter((e) => e.name === 'translateChoices').pop()?.data;
+        check('reset-on-empty', {
+            режимСнова: choices?.mode === 'all',
+            языкСтудентаЗабыт: choices?.people?.find((p) => p.name === 'PupilA')?.own === false,
+        });
+        t2.c.close();
+        a2.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
 async function sameLang() {
     const server = await startServer(live);
     try {
@@ -618,6 +647,7 @@ const all = {
     selected,
     'for-one': forOne,
     'concert-default': concertDefault,
+    'reset-on-empty': resetOnEmpty,
 };
 const only = process.argv[2];
 if (only && !all[only]) {

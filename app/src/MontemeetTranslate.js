@@ -1058,7 +1058,18 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
     socket.on('disconnect', () => {
         setTimeout(() => {
             try {
-                broadcastChoices(io, roomId, peersInRoom?.() || []);
+                const room = peersInRoom?.() || [];
+                // Комната опустела — урок кончился: языки студентов и режим
+                // «выбранным» забываем, следующий урок начинается с умолчаний.
+                // Раньше это зависело от того, был ли последний ушедший в
+                // переводе, и «выбранным» могло пережить урок (прогон 05.12).
+                if (room.length === 0) {
+                    const st = roomsState.get(roomId);
+                    if (st) for (const [, s2] of st.sessions) s2.stop();
+                    roomsState.delete(roomId);
+                    return;
+                }
+                broadcastChoices(io, roomId, room);
             } catch (e) {
                 /* комнаты уже нет */
             }
