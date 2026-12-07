@@ -57,7 +57,8 @@ async function open(name) {
 const results = {};
 try {
     const t = await open('Teacher');
-    await delay(3000);
+    // педагог перед впуском сидит один (прогон 07.12: 17 минут) — ALONE_MS
+    await delay(Number(process.env.ALONE_MS || 3000));
     const s = await open('Pupil');
     await delay(4000);
     // педагог впускает всех ожидающих
