@@ -15,9 +15,9 @@
 window.MontemeetDict = {
     MSG: {
         // ---- «звук прежде всего» (MontemeetTranslate.js, 07.12) ----
-        'Связь не тянет всё сразу — видео и показ экрана упрощены, чтобы не рвался звук': {
-            uk: 'Зв’язок не тягне все одразу — відео й показ екрана спрощено, щоб не рвався звук',
-            en: 'The connection can’t carry everything: video and screen sharing are simplified to keep the sound clear',
+        'Качество видео понижено из-за скорости подключения к сети': {
+            uk: 'Якість відео знижено через швидкість підключення до мережі',
+            en: 'Video quality has been reduced due to the network connection speed',
         },
         // ---- устройство пропало посреди урока (MontemeetDevices.js) ----
         'Микрофон отключился — перешли на': { uk: 'Мікрофон відключився — перейшли на', en: 'Microphone disconnected, switched to' },

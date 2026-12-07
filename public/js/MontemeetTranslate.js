@@ -889,7 +889,7 @@ const MontemeetTranslate = (() => {
             if (easeFps && !easeTold && typeof userLog === 'function') {
                 easeTold = true;
                 const say = typeof window.mmT === 'function' ? window.mmT : (x) => x;
-                userLog('info', say('Связь не тянет всё сразу — видео и показ экрана упрощены, чтобы не рвался звук'), 'top-end', 6000);
+                userLog('info', say('Качество видео понижено из-за скорости подключения к сети'), 'top-end', 6000);
             }
         });
         // Говорящий играет или говорит на моём языке (07.12) — его оригинал
