@@ -1089,8 +1089,17 @@ const MontemeetTranslate = (() => {
         en: { none: 'no translation', title: 'Translation language' },
     };
     const chipText = (k) => (CHIP_TEXT[uiLang()] || CHIP_TEXT.uk)[k];
+    // MontemeetI18n объявлен через const и в window не попадает: искали его
+    // там — и всегда получали украинский, в русском интерфейсе тоже (Иван,
+    // 07.12). Берём по имени; запасной путь — язык страницы, его ставит он же.
     const uiLang = () => {
-        const l = window.MontemeetI18n?.lang;
+        let l = '';
+        try {
+            if (typeof MontemeetI18n !== 'undefined') l = MontemeetI18n.lang;
+        } catch {
+            /* словари не загрузились */
+        }
+        if (!IN_UI[l]) l = document.documentElement.lang;
         return IN_UI[l] ? l : 'uk';
     };
     // Как назвать язык в этой панели: педагогу — на языке интерфейса, всем
@@ -2248,8 +2257,28 @@ const MontemeetTranslate = (() => {
         // Swal оставляет свой контейнер в разметке и после закрытия, причём
         // растянутым на весь экран, — по нему судить нельзя. Смотрим на само
         // окно: есть видимый .swal2-popup — значит что-то открыто.
-        const popup = document.querySelector('.swal2-popup');
-        return !!popup && popup.getBoundingClientRect().width > 0;
+        //
+        // Уведомления (.swal2-toast) — только если наезжают на саму кнопку. На
+        // компьютере кнопка внизу слева, уведомления вверху справа, а прятали
+        // её на всё время любого уведомления: в Safari при входе 8 секунд
+        // висит «размытие фона недоступно», и кнопка перевода появлялась
+        // секунд через десять (Иван, 07.12). На телефоне и планшете кнопка
+        // справа сверху — там уведомление её и правда накрывает.
+        for (const popup of document.querySelectorAll('.swal2-popup')) {
+            const r = popup.getBoundingClientRect();
+            if (!r.width) continue;
+            if (!popup.classList.contains('swal2-toast') || overButton(r)) return true;
+        }
+        return false;
+    }
+
+    // Пока кнопка спрятана, её место не измерить — помним, где она была.
+    let btnRect = null;
+    function overButton(r) {
+        const now = ui?.btn?.getBoundingClientRect();
+        if (now && now.width) btnRect = now;
+        const b = btnRect;
+        return !!b && r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top;
     }
 
     function watchOverlays() {
@@ -2421,7 +2450,9 @@ if (typeof window !== 'undefined') {
             MontemeetTranslate.mountUi({ getStream: () => rc.localAudioStream });
             return;
         }
-        if (tries < 60) setTimeout(() => selfBoot(tries + 1), 300);
+        // Не сдаёмся: на экране входа человек может выбирать камеру сколько
+        // угодно, а раньше через 18 с ожидание кончалось (07.12).
+        setTimeout(() => selfBoot(tries + 1), tries < 60 ? 300 : 1000);
     };
     setTimeout(() => selfBoot(), 1500);
 }
