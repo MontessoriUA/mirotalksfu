@@ -1044,19 +1044,84 @@ const MontemeetRoles = (() => {
             .join(','),
     });
 
+    // Подключили наушники с микрофоном — переходим на них сами (Иван, 07.12:
+    // «автоматически не определяет подключённый внешний микрофон»). Так делают
+    // Zoom и Meet: только что вставленное устройство и есть то, чем человек
+    // хочет говорить. Виртуальные (BlackHole, SplitCam, запись системного звука
+    // и т. п.) — не в счёт: они появляются сами, вместе с программами.
+    const VIRTUAL_DEVICE = /blackhole|splitcam|virtual|loopback|aggregate|soundflower|system audio|zoomaudio|teams audio|vb-audio|cable|voicemeeter|krisp|obs|ndi|camo|ecamm/i;
+    const PSEUDO_ID = new Set(['default', 'communications', '']);
+    let realIn = null; // id настоящих микрофонов в прошлый раз
+    let realOut = null; // и выходов
+    const realOf = (list, kind) =>
+        new Set(
+            list
+                .filter((d) => d.kind === kind && !PSEUDO_ID.has(d.deviceId) && !VIRTUAL_DEVICE.test(d.label || ''))
+                .map((d) => d.deviceId)
+        );
+    function pickNewDevice(selectIds, deviceId, label, what) {
+        let switched = false;
+        for (const id of selectIds) {
+            const el = document.getElementById(id);
+            if (!el || el.value === deviceId || ![...el.options].some((o) => o.value === deviceId)) continue;
+            el.value = deviceId;
+            // как будто выбрал человек: наш сторож запомнит, сток переключит
+            el.dispatchEvent(new Event('change'));
+            switched = true;
+        }
+        if (switched && typeof userLog === 'function') userLog('info', `${mmT(what)}: ${label}`, 'top-end', 4000);
+        return switched;
+    }
+
     // Перечитать список и, если состав или подписи изменились, пересобрать поля
     async function checkDevices() {
-        let now;
+        let list;
         try {
-            now = deviceSnap(await navigator.mediaDevices.enumerateDevices());
+            list = await navigator.mediaDevices.enumerateDevices();
         } catch (e) {
             return;
         }
+        const now = deviceSnap(list);
         const was = deviceSnapshot;
         deviceSnapshot = now;
+        const inNow = realOf(list, 'audioinput');
+        const outNow = realOf(list, 'audiooutput');
+        const inWas = realIn;
+        const outWas = realOut;
+        realIn = inNow;
+        realOut = outNow;
         if (!was) return;
         if (was.audio !== now.audio) await rebuildDeviceSelects('audio');
         if (was.video !== now.video) await rebuildDeviceSelects('video');
+        // новые настоящие устройства — после пересборки списков, иначе их там нет
+        if (inWas) {
+            const fresh = list.find((d) => d.kind === 'audioinput' && inNow.has(d.deviceId) && !inWas.has(d.deviceId));
+            if (fresh) pickNewDevice(['microphoneSelect', 'initMicrophoneSelect'], fresh.deviceId, fresh.label, 'Микрофон');
+        }
+        if (outWas && typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype) {
+            const fresh = list.find((d) => d.kind === 'audiooutput' && outNow.has(d.deviceId) && !outWas.has(d.deviceId));
+            if (fresh) pickNewDevice(['speakerSelect', 'initSpeakerSelect'], fresh.deviceId, fresh.label, 'Звук');
+        }
+    }
+
+    // Стоковое обновление при смене устройств заново запрашивает камеру и
+    // микрофон — getUserMedia посреди урока. Safari при этом перенастраивает
+    // захват камеры на умолчания, и картинка меняет масштаб (Иван, 07.12:
+    // «вставил наушники — изменился масштаб камеры»; в журнале камера тут же
+    // пересоздалась). В комнате поля пересобираем сами, из одного перечня, без
+    // захвата; на экране входа — как было: там кнопка «обновить» и есть просьба
+    // перезапросить.
+    function tameStockDeviceRefresh() {
+        if (typeof refreshMyAudioVideoDevices !== 'function' || refreshMyAudioVideoDevices._mm) return;
+        const stock = refreshMyAudioVideoDevices;
+        const quiet = async () => {
+            const inRoom = typeof rc !== 'undefined' && rc && rc.producerLabel && rc.producerLabel.size > 0;
+            if (!inRoom) return stock();
+            await rebuildDeviceSelects('audio');
+            await rebuildDeviceSelects('video');
+        };
+        quiet._mm = true;
+        refreshMyAudioVideoDevices = quiet; // глобальная функция стока — подменяем на месте
     }
     // Выключенный микрофон на экране входа блокировал ОБА списка — и микрофонов,
     // и динамиков. Выбрать наушники, входя с выключенным микрофоном, было
@@ -1086,7 +1151,11 @@ const MontemeetRoles = (() => {
         deviceWatchDone = true;
         navigator.mediaDevices
             .enumerateDevices()
-            .then((l) => (deviceSnapshot = deviceSnap(l)))
+            .then((l) => {
+                deviceSnapshot = deviceSnap(l);
+                realIn = realOf(l, 'audioinput');
+                realOut = realOf(l, 'audiooutput');
+            })
             .catch(() => {});
         let timer = null;
         // событие о смене устройств приходит не во всех браузерах и не на всякую
@@ -1102,6 +1171,7 @@ const MontemeetRoles = (() => {
         // поэтому стоит дёшево; на скрытой вкладке не тратимся вовсе.
         keepDeviceChoice();
         setInterval(() => {
+            tameStockDeviceRefresh();
             keepDeviceChoice(); // поля появляются не сразу
             unlockInitSelects();
             syncSelectsToLiveCamera();
