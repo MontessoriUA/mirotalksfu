@@ -2537,6 +2537,15 @@ function startServer() {
                     .filter(([, p]) => !p.peer_lobby)
                     .map(([id, p]) => ({ id, name: p.peer_name, presenter: !!p.peer_presenter }));
             },
+            // «звук прежде всего»: его микрофон переводчику доходит рывками —
+            // потолок его видео ниже (cap — бит/с; null — обычный)
+            onEase: (cap) => {
+                const room = roomList.get(socket.room_id);
+                const peer = room?.getPeer(socket.id);
+                if (!room || !peer) return;
+                peer.mmEaseCap = cap || null;
+                montemeetApplyVideoCap(room, peer);
+            },
         });
     }
 
@@ -5548,23 +5557,31 @@ function startServer() {
     // её до 0,2 Мбит/с — картинка «мылом». При 3 Мбит/с (04–09.10) оценка стояла на 3000.
     // Камера телефона — H264 одним слоем до 2 Мбит/с, 3 ей хватает.
     function montemeetScreenCap(room, peer, transportId, producerId) {
-        const { maxIncomingBitrate, maxIncomingBitrateScreen } = room.webRtcTransport || {};
+        const { maxIncomingBitrateScreen } = room.webRtcTransport || {};
         const transport = peer.getTransport(transportId);
         const producer = peer.getProducer(producerId);
         if (!transport || !producer || !maxIncomingBitrateScreen) return;
-        const set = (bps) =>
+        montemeetApplyVideoCap(room, peer);
+        producer.observer.once('close', () => montemeetApplyVideoCap(room, peer));
+    }
+
+    // Потолок входящего потока для всех транспортов участника: обычный (3 Мбит/с),
+    // на время показа экрана — 6, а если его микрофон переводчику доходит
+    // рывками («звук прежде всего», MontemeetTranslate.js EaseGuard) — не выше
+    // ступени: видео уступает звуку (решение Ивана 07.12).
+    function montemeetApplyVideoCap(room, peer) {
+        const { maxIncomingBitrate, maxIncomingBitrateScreen } = room.webRtcTransport || {};
+        const screen = [...peer.producers.values()].some((p) => !p.closed && p.appData?.mediaType === 'screenType');
+        let bps = screen && maxIncomingBitrateScreen ? maxIncomingBitrateScreen : maxIncomingBitrate;
+        if (peer.mmEaseCap) bps = bps ? Math.min(bps, peer.mmEaseCap) : peer.mmEaseCap;
+        if (!bps) return;
+        for (const transport of peer.transports.values()) {
+            if (transport.closed) continue;
             transport
                 .setMaxIncomingBitrate(bps)
                 .then(() => log.info('Montemeet: потолок транспорта отправки', { peer: peer.peer_name, bps }))
                 .catch((err) => log.warn('Montemeet: потолок транспорта не сменился', { error: err.message }));
-        set(maxIncomingBitrateScreen);
-        producer.observer.once('close', () => {
-            if (transport.closed) return;
-            const other = [...peer.producers.values()].some(
-                (p) => p.id !== producerId && !p.closed && p.appData?.mediaType === 'screenType'
-            );
-            if (!other && maxIncomingBitrate) set(maxIncomingBitrate);
-        });
+        }
     }
 
     // пока впущенный в комнате, пропуск бессрочный; ушёл (обрыв, выход) — у него

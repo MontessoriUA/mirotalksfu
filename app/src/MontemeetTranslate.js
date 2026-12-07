@@ -350,6 +350,66 @@ class ToneWatch {
     }
 }
 
+// ---------- звук прежде всего ----------
+//
+// Решение Ивана 07.12: «приоритет у нас на звук, и перевод к нему относится.
+// Если не хватает — уменьшаем частоту кадров демонстрации; когда её нет —
+// снижаем качество своего видео». Звук урока идёт WebRTC, и браузер его бережёт
+// сам; а микрофон переводчику — отдельным TCP-каналом, о котором WebRTC не знает:
+// забитый видео канал отдаёт его рывками. По опозданию кусков (t) видно, хватает
+// ли канала. Раз в 5 с: 90 % кусков за 5 с опоздали на 250 мс и больше — ступень
+// вниз (потолок видео говорящего ниже, показ экрана — реже кадры); 30 с ровно
+// (меньше 120 мс) — ступень обратно.
+const EASE_CAPS = [null, 2500000, 1200000, 600000]; // потолок отправки видео; null — обычный
+const EASE_FPS = [null, 5, 2, 1]; // кадров в секунду у показа экрана; null — как было
+const EASE_LATE_MS = 250;
+const EASE_CLEAN_MS = 120;
+const EASE_BACK_MS = 30000;
+
+class EaseGuard {
+    constructor(now = Date.now) {
+        this.now = now;
+        this.level = 0;
+        this.samples = []; // [когда пришёл, задержка]
+        this.cleanSince = now();
+        this.lastStep = now();
+    }
+    // задержка куска: приход минус снятие (часы клиента и сервера разные — считаем от наименьшей)
+    add(delay) {
+        const t = this.now();
+        this.samples.push([t, delay]);
+        while (this.samples.length && t - this.samples[0][0] > 120000) this.samples.shift();
+    }
+    // раз в 5 с; вернёт новую ступень, если она сменилась, иначе null
+    step() {
+        const t = this.now();
+        if (t - this.lastStep < 5000) return null;
+        this.lastStep = t;
+        const recent = this.samples.filter(([at]) => t - at <= 5000).map(([, d]) => d);
+        if (recent.length < 20) return null;
+        let base = Infinity;
+        for (const [, d] of this.samples) if (d < base) base = d;
+        const late = recent.map((d) => d - base).sort((a, b) => a - b);
+        const p90 = late[Math.floor(late.length * 0.9)];
+        if (p90 >= EASE_LATE_MS) {
+            this.cleanSince = t;
+            if (this.level >= EASE_CAPS.length - 1) return null;
+            this.level++;
+            return this.level;
+        }
+        if (p90 >= EASE_CLEAN_MS) {
+            this.cleanSince = t;
+            return null;
+        }
+        if (this.level > 0 && t - this.cleanSince >= EASE_BACK_MS) {
+            this.level--;
+            this.cleanSince = t;
+            return this.level;
+        }
+        return null;
+    }
+}
+
 // Уровень куска PCM16 (base64), dBFS
 function dbOfPcm(b64) {
     try {
@@ -403,6 +463,13 @@ const TURN = () => {
     const t = String(process.env.TRANSLATE_TURN || 'server_vad').trim();
     return t === 'speaker_detection' ? t : 'server_vad';
 };
+// Перебивание у поставщика (interrupt_response) — выключено (решение Ивана 07.12:
+// «дети будут перебивать просто так, а потерять половину предложения будет
+// обидно»). У каждого говорящего своя сессия, и чужая речь в неё попадает разве
+// что из динамика сквозь эхоподавление — тогда перебивание обрывало бы перевод
+// самого педагога. Пользы от него в нашей схеме нет. TRANSLATE_INTERRUPT=true —
+// вернуть.
+const INTERRUPT = () => String(process.env.TRANSLATE_INTERRUPT || '').trim() === 'true';
 const SPEECH_RATE = () => {
     const v = Number(process.env.TRANSLATE_SPEECH_RATE || 1.15);
     return Number.isFinite(v) && v >= 0.5 && v <= 2 ? v : 1.15;
@@ -544,7 +611,7 @@ class Session {
             const session = {
                 output_modalities: this.textOnly ? ['text'] : ['text', 'audio'],
                 translation,
-                audio: { input: { turn_detection: { type: TURN() } } },
+                audio: { input: { turn_detection: { type: TURN(), interrupt_response: INTERRUPT() } } },
             };
             if (this.textOnly) {
                 // голоса нет — ни скорости, ни выбора голоса не нужно
@@ -934,7 +1001,7 @@ function broadcastState(io, roomId) {
     }
 }
 
-function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom, email }) {
+function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom, email, onEase }) {
     if (!enabled() || !allowedRoom(roomId)) return;
 
     // Сразу говорим устройству, что перевод в этой комнате есть, — чтобы оно не
@@ -1046,6 +1113,24 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
     // Клиент ставит время снятия (t); задержка куска минус наименьшая за окно —
     // насколько он опоздал. Раз в 30 с — в журнал, если опаздывало заметно.
     const flow = { at: Date.now(), delays: [] };
+    // ступень «звук прежде всего» этого говорящего (EaseGuard)
+    const ease = new EaseGuard();
+    const setEase = (level) => {
+        ease.level = level;
+        log?.info('[Translate] звук прежде всего', {
+            room: roomId,
+            peer: peerName,
+            ступень: level,
+            'потолок видео, бит/с': EASE_CAPS[level] || 'обычный',
+            'кадров экрана': EASE_FPS[level] || 'как было',
+        });
+        try {
+            onEase?.(EASE_CAPS[level]);
+        } catch (e) {
+            log?.warn('[Translate] потолок видео не сменился', { error: e.message });
+        }
+        io.to(socket.id).emit('mmEase', { level, fps: EASE_FPS[level] });
+    };
     const noteFlow = () => {
         const d = flow.delays;
         flow.delays = [];
@@ -1075,6 +1160,9 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
         if (typeof t === 'number' && Number.isFinite(t)) {
             flow.delays.push(Date.now() - t);
             if (Date.now() - flow.at >= 30000) noteFlow();
+            ease.add(Date.now() - t);
+            const level = ease.step();
+            if (level !== null) setEase(level);
         }
         if (tone.chunk(dbOfPcm(audio)) || (tone.music && Date.now() - tone.toldAt > 5000)) {
             if (tone.music !== tone.lastLogged) {
@@ -1126,6 +1214,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                         log
                     ).join(', ') || 'нет',
                     ход: TURN(),
+                    перебивание: INTERRUPT() ? 'да' : 'нет',
                     скорость: SPEECH_RATE(),
                 });
                 tone.opened();
@@ -1466,6 +1555,8 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
     });
 
     const leave = () => {
+        // перевод у него кончился — видео больше нечего уступать
+        if (ease.level > 0) setEase(0);
         const st = roomsState.get(roomId);
         if (!st || !st.peers.has(socket.id)) return;
         st.peers.delete(socket.id);
@@ -1519,4 +1610,17 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
     });
 }
 
-module.exports = { enabled, allowedRoom, register, maxSec, langs, setsFor, glossaryFor, makeLeveler, ToneWatch, dbOfPcm, majorityScript };
+module.exports = {
+    enabled,
+    allowedRoom,
+    register,
+    maxSec,
+    langs,
+    setsFor,
+    glossaryFor,
+    makeLeveler,
+    ToneWatch,
+    dbOfPcm,
+    majorityScript,
+    EaseGuard,
+};

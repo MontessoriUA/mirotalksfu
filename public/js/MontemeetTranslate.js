@@ -86,6 +86,29 @@ const MontemeetTranslate = (() => {
     let lastTailDb = -120;
     const queued = []; // запланированные куски — чтобы было что гасить
     let serverBin = false; // сервер принимает звук двоичным
+    // «Звук прежде всего»: кадров в секунду у показа экрана (null — как было)
+    let easeFps = null;
+    let easeTold = false;
+    let easeApplied = new WeakMap(); // producer -> применённая частота
+    function applyEase() {
+        try {
+            const r = typeof rc !== 'undefined' ? rc : null;
+            const id = r?.producerLabel?.get('screenType');
+            const producer = id ? r.producers.get(id) : null;
+            if (!producer || producer.closed) return;
+            const want = easeFps || 30; // 30 — без ограничения
+            if (easeApplied.get(producer) === want) return;
+            easeApplied.set(producer, want);
+            producer
+                .setRtpEncodingParameters({ maxFramerate: want })
+                .then(() => log('показ экрана: кадров в секунду не больше', want))
+                .catch((e) => log('частота показа экрана не сменилась:', e.message));
+        } catch (e) {
+            /* показа нет или клиент старый */
+        }
+    }
+    // показ экрана, начатый уже после снижения, — тоже реже
+    setInterval(() => easeFps && applyEase(), 2000);
     let duckTimer = null;
     // По каждому говорящему (id сокета): играет ли он (music), говорит ли на
     // моём языке (mine), до какого момента звучит его перевод (playUntil) и
@@ -856,6 +879,18 @@ const MontemeetTranslate = (() => {
         socket.on('translateVoice', (d = {}) => {
             revealUi();
             if (d.audio) playPcm16(d.audio, d.from);
+        });
+        // «Звук прежде всего» (решение Ивана 07.12): мой микрофон переводчику
+        // доходит рывками — сервер снизил потолок моего видео и просит показ
+        // экрана реже кадрами (fps; null — снять ограничение).
+        socket.on('mmEase', (d = {}) => {
+            easeFps = typeof d.fps === 'number' && d.fps > 0 ? d.fps : null;
+            applyEase();
+            if (easeFps && !easeTold && typeof userLog === 'function') {
+                easeTold = true;
+                const say = typeof window.mmT === 'function' ? window.mmT : (x) => x;
+                userLog('info', say('Связь не тянет всё сразу — видео и показ экрана упрощены, чтобы не рвался звук'), 'top-end', 6000);
+            }
         });
         // Говорящий играет или говорит на моём языке (07.12) — его оригинал
         // звучит в полную силу; иначе — приглушён.
