@@ -34,6 +34,16 @@ const MontemeetRoles = (() => {
         }
     })();
     if (MOBILE_OS) document.body.classList.add('montemeet-mobile-os');
+    const CAN_SHARE_AUDIO = (() => {
+        try {
+            const brands = navigator.userAgentData?.brands || [];
+            if (brands.some((b) => /Chromium/i.test(b.brand))) return true;
+            const ua = navigator.userAgent || '';
+            return /Chrome\/|Chromium\/|Edg\//.test(ua) && !/Firefox\//.test(ua);
+        } catch (e) {
+            return false;
+        }
+    })();
     // Appendix A, «Основная панель»: hidden for BOTH roles at lessons
     const HIDE_BOTH = [
         'raiseHandButton',
@@ -636,6 +646,10 @@ const MontemeetRoles = (() => {
         // ...и есть, да не работает: Chrome на Android (аудит панели 01.12). На
         // танцах звук компьютера при входе с такого устройства не пробуем вовсе.
         if (MOBILE_OS) return;
+        // Звук вкладки или экрана отдают только браузеры на Chromium (Chrome,
+        // Edge, Яндекс). Safari и Firefox показывают выбор экрана, но звука в нём
+        // нет — кнопка видна, а не работает (Иван, 07.12, Safari).
+        if (!CAN_SHARE_AUDIO) return;
         const bar = document.getElementById('bottomButtons');
         if (!bar || typeof rc === 'undefined' || !rc) return;
         const btn = document.createElement('button');
@@ -680,6 +694,69 @@ const MontemeetRoles = (() => {
             bar.appendChild(btn);
         }
         fileShareBtnDone = true;
+    }
+
+    // Доска — отдельной кнопкой в панели у педагога ИЗО, языков и школы (Иван,
+    // 07.12): там она нужна на каждом уроке, а из меню у стрелки настроек её
+    // приходилось доставать. Это комнаты типа anchored-group; на музыке и
+    // танцах доска остаётся в меню. На телефоне её нет вовсе (Иван, 01.12).
+    let whiteboardBtnDone = false;
+    function ensureWhiteboardButton() {
+        if (whiteboardBtnDone || MontemeetProfile.name() !== 'anchored-group') return;
+        if (!(typeof isPresenter !== 'undefined' && isPresenter)) return;
+        if (typeof isMobileDevice !== 'undefined' && isMobileDevice) return;
+        const bar = document.getElementById('bottomButtons');
+        const stockBtn = document.getElementById('whiteboardButton');
+        if (!bar || !stockBtn) return;
+        const btn = document.createElement('button');
+        btn.id = 'montemeetWhiteboardBtn';
+        btn.title = mmT('Доска');
+        btn.innerHTML = '<i class="fas fa-chalkboard-teacher"></i>';
+        btn.addEventListener('click', () => stockBtn.click());
+        const anchorBtn = document.getElementById('montemeetFileShareBtn') || document.getElementById('participantsButton');
+        if (anchorBtn && anchorBtn.parentElement === bar) bar.insertBefore(btn, anchorBtn.nextSibling);
+        else bar.appendChild(btn);
+        document.body.classList.add('montemeet-wb-bar'); // и убрать её из меню у стрелки
+        whiteboardBtnDone = true;
+    }
+
+    // Подсказки у наших кнопок — такие же, как у стоковых (Иван, 07.12: у
+    // «файла» и «звука компьютера» их не было). Мы ставим кнопкам title, а сток
+    // показывает подсказки tippy — переносим title в tippy, и заново, когда наш
+    // код его меняет (звук компьютера, вид). Как у стока — не на телефоне.
+    const ARROW_TIPS = [
+        ['startAudioDeviceMenuButton', 'Микрофон и динамики'],
+        ['startVideoDeviceMenuButton', 'Выбор камеры'],
+        ['settingsExtraToggle', 'Ещё возможности'],
+    ];
+    function tipOurButtons() {
+        if (typeof isMobileDevice !== 'undefined' && isMobileDevice) return;
+        if (typeof tippy !== 'function') return;
+        const bar = document.getElementById('bottomButtons');
+        if (!bar) return;
+        // стрелки у стоковых кнопок подсказок не имели вовсе
+        for (const [id, text] of ARROW_TIPS) {
+            const el = document.getElementById(id);
+            if (!el || el._tippy) continue;
+            try {
+                tippy(el, { content: mmT(text), placement: 'top' });
+                el.setAttribute('aria-label', mmT(text));
+            } catch (e) {
+                /* без подсказки — не беда */
+            }
+        }
+        for (const btn of bar.querySelectorAll('button[id^="montemeet"]')) {
+            const t = btn.getAttribute('title');
+            if (!t) continue;
+            btn.removeAttribute('title');
+            btn.setAttribute('aria-label', t);
+            try {
+                if (btn._tippy) btn._tippy.setContent(t);
+                else tippy(btn, { content: t, placement: 'top' });
+            } catch (e) {
+                btn.setAttribute('title', t); // без подсказок — хотя бы родная
+            }
+        }
     }
 
     function apply() {
@@ -728,7 +805,9 @@ const MontemeetRoles = (() => {
         muteSpeech();
         applyRecording();
         ensureFileShareButton();
+        ensureWhiteboardButton();
         ensurePcSoundButton();
+        tipOurButtons();
         updatePcSoundBtn();
         ensureUnhideButtons(teacher);
     }
@@ -1750,6 +1829,12 @@ const MontemeetRoles = (() => {
     // выключал камеру (Иван, 2026-08-09).
     setInterval(() => {
         keepBarOnTouch();
+        tipOurButtons(); // заголовок кнопки мог смениться — подсказка вслед
+        try {
+            if (typeof rc !== 'undefined' && rc) ensureWhiteboardButton();
+        } catch (e) {
+            /* профиль ещё не пришёл */
+        }
         phoneBar();
         tabletSwapCamera();
         syncPrejoinRatio();

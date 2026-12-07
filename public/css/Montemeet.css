@@ -683,6 +683,12 @@ body.montemeet-touch #bottomButtons > #montemeetPcSoundBtn { order: 9; }
 body.montemeet-touch #bottomButtons > #montemeetSpeakerViewBtn { order: 10; }
 body.montemeet-touch #bottomButtons > #settingsSplit { order: 11; }
 body.montemeet-touch #bottomButtons > #exitDropdown { order: 12; }
+/* доска — отдельной кнопкой у педагога ИЗО, языков и школы, рядом с файлом
+   (Иван, 07.12); в меню у стрелки её тогда нет */
+body.montemeet-touch #bottomButtons > #montemeetWhiteboardBtn { order: 7; }
+body.montemeet-wb-bar #settingsExtraMenu #whiteboardButton {
+    display: none !important;
+}
 /* заставка зала на концерте — после участников, как у приложения (Иван, 01.12);
    рука у нас скрыта везде, её место свободно */
 body.montemeet-touch #bottomButtons > #montemeetSplashBtn { order: 6; }
