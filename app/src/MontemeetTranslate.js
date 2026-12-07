@@ -247,6 +247,26 @@ function scriptOf(text) {
 
 const scriptForTarget = (target) => (target === 'zh' ? 'zh' : target === 'ru' ? 'ru' : 'latin');
 
+// Письменность фразы — по большинству букв, а не по первой попавшейся. Раньше
+// решал каждый распознанный кусочек: одно английское слово («OK», название) в
+// русской речи — и сервер считал, что педагог перешёл на язык студента, и глушил
+// голос перевода, пока не придёт снова кириллица (урок Виктории Шевченко 07.12:
+// «сказано latin» посреди русской речи). Букв мало или перевеса нет — не решаем.
+const SCRIPT_MIN_LETTERS = 8;
+const SCRIPT_MAJORITY = 0.65;
+function majorityScript(text) {
+    const t = String(text || '');
+    const n = {
+        zh: (t.match(/[\u4e00-\u9fff]/g) || []).length * 2, // иероглиф — как два знака
+        ru: (t.match(/[\u0400-\u04ff]/g) || []).length,
+        latin: (t.match(/[A-Za-z]/g) || []).length,
+    };
+    const total = n.zh + n.ru + n.latin;
+    if (total < SCRIPT_MIN_LETTERS) return null;
+    const [best, count] = Object.entries(n).sort((a, b) => b[1] - a[1])[0];
+    return count / total >= SCRIPT_MAJORITY ? best : null;
+}
+
 // ---------- звук без слов: инструмент ----------
 //
 // Оригинал говорящего у слушателя, которому его переводят голосом, всегда
@@ -608,6 +628,7 @@ class Session {
                 }
                 case 'input_audio_buffer.speech_started':
                     this.heardInTurn = false;
+                    this.turnText = '';
                     this.onSpeech?.('start');
                     break;
                 case 'input_audio_buffer.speech_stopped':
@@ -624,7 +645,10 @@ class Session {
                     const text = m.transcript || m.delta || '';
                     if (!text) break;
                     this.onWords?.();
-                    const said = scriptOf(text);
+                    // текст фразы целиком: кусочки копим, «готово» приходит полным
+                    this.turnText = m.type.endsWith('completed') ? text : (this.turnText || '') + text;
+                    if (this.turnText.length > 300) this.turnText = this.turnText.slice(-300);
+                    const said = majorityScript(this.turnText);
                     if (said && said !== this.heardScript) {
                         this.heardScript = said;
                         this.log?.info('[Translate] язык говорящего', {
@@ -1458,4 +1482,4 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
     });
 }
 
-module.exports = { enabled, allowedRoom, register, maxSec, langs, setsFor, glossaryFor, makeLeveler, ToneWatch, dbOfPcm };
+module.exports = { enabled, allowedRoom, register, maxSec, langs, setsFor, glossaryFor, makeLeveler, ToneWatch, dbOfPcm, majorityScript };

@@ -4,7 +4,7 @@
 // инструмент (Иван). Щелчки и шорохи громкость не поднимают; слово или 2 с тишины — обратно.
 
 const assert = require('assert');
-const { ToneWatch, dbOfPcm } = require('../app/src/MontemeetTranslate');
+const { ToneWatch, dbOfPcm, majorityScript } = require('../app/src/MontemeetTranslate');
 
 function setup() {
     let t = 0;
@@ -130,5 +130,14 @@ describe('Montemeet: звук без слов', () => {
         for (let i = 0; i < 1600; i++) full.writeInt16LE(i % 2 ? 16384 : -16384, i * 2);
         assert.ok(Math.abs(dbOfPcm(full.toString('base64')) - -6.02) < 0.1);
         assert.ok(dbOfPcm(Buffer.alloc(3200).toString('base64')) < -100);
+    });
+
+    it('письменность фразы — по большинству букв: английское слово в русской речи её не меняет', () => {
+        assert.strictEqual(majorityScript('OK'), null, 'мало букв — не решаем');
+        assert.strictEqual(majorityScript('Давай откроем Zoom и посмотрим задачу номер пять'), 'ru');
+        assert.strictEqual(majorityScript('Let us open the book on page five'), 'latin');
+        assert.strictEqual(majorityScript('Сейчас OK, now listen carefully please'), 'latin');
+        assert.strictEqual(majorityScript('我们打开书第五页'), 'zh');
+        assert.strictEqual(majorityScript('мама mama мама mama'), null, 'поровну — не решаем');
     });
 });
