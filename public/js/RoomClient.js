@@ -10472,6 +10472,13 @@ class RoomClient {
                 if (this.lobbyRemovePearForPresenter(data)) {
                     return;
                 }
+                // Montemeet: второй «впущен» — не повод входить второй раз. Сервер
+                // слал его дважды (исправлено 07.12), и браузер дважды проходил
+                // joinAllowed: два микрофона, две камеры, транспорт приёма
+                // пересоздан под уже принятыми потоками — камеру педагога студент
+                // не видел. Входим один раз, что бы ни пришло.
+                if (this.montemeetLobbyJoining) return;
+                this.montemeetLobbyJoining = true;
                 this.RoomLobbyAccepted = true;
                 // Montemeet: вход после впуска может упасть — внутри
                 // joinAllowed идёт захват микрофона и камеры, а он бросает,

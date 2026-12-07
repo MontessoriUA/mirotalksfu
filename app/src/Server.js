@@ -3712,9 +3712,15 @@ function startServer() {
                         admitted.room_id = admitted.room_id || room.id;
                         montemeetRegisterTranslate(admitted, peer.peer_name);
                     }
-                    // и сообщаем ему самому — ключ мог смениться, и ответ по
-                    // прежнему адресу до него не дошёл бы
-                    room.sendTo(peerId, 'roomLobby', { ...data, peer_id: peerId });
+                    // и сообщаем ему самому — но только если ключ сменился: по
+                    // прежнему адресу ответ до него не дошёл бы. Ключ прежний —
+                    // «впущен» ему уже ушёл в общем цикле выше, и второй заставлял
+                    // браузер входить дважды: два микрофона и две камеры, у
+                    // педагога голос студента двумя потоками, а камера педагога
+                    // у студента — на брошенном транспорте, невидимая (живой урок
+                    // 25.11 у Ганны Росенко, встреча Ивана 07.12; журнал — по два
+                    // send-start после каждого впуска с Windows).
+                    if (peerId !== asked) room.sendTo(peerId, 'roomLobby', { ...data, peer_id: peerId });
 
                     handleJoinWebHook(room.id, room.getSessionId(), peer.peer_info);
                 }
