@@ -247,6 +247,106 @@ function scriptOf(text) {
 
 const scriptForTarget = (target) => (target === 'zh' ? 'zh' : target === 'ru' ? 'ru' : 'latin');
 
+// ---------- звук без слов: инструмент ----------
+//
+// Оригинал говорящего у слушателя, которому его переводят голосом, всегда
+// приглушён, и громко звучит, только если это не речь — инструмент (Иван,
+// 07.12: «идти от обратного: всегда занижаем, а если НЕ речь — стабильно
+// нормальный уровень»). Раньше было наоборот: громко, пока поставщик не
+// заметит речь, — и начало каждой фразы звучало в полную силу.
+//
+// «Не речь» — звук, который держится 2,5 с почти без перерыва, когда детектор
+// речи поставщика молчит и ни одного слова не распознано. Щелчок, шорох,
+// стук — короткие и до 2,5 с сплошного звука не дотягивают, громкость из-за
+// них не прыгает. Ждать одних слов мало: поставщик отдаёт их к концу фразы, и
+// фраза в 2,5 с успевала сойти за инструмент (стенд 07.12). А его детектор
+// речи на ноты не срабатывает (стенд: 0,7 с на первой ноте и тишина всю
+// игру) — по нему и отличаем. Обратно — как только распознано слово или 2 с
+// тишины (инструмент замолчал).
+const TONE_DB = -42; // громче — звук есть (кусок 100 мс)
+const TONE_WIN = 25; // окно 2,5 с
+const TONE_ACTIVE = 21; // из них со звуком — не меньше 84 %
+const TONE_WORDS_MS = 2500; // и ни одного слова за окно
+const TONE_VAD_QUIET_MS = 1500; // детектор речи молчит не меньше
+const TONE_VAD_STUCK_MS = 6000; // «речь» так долго и ни одного слова в ней — ложная тревога
+const TONE_WARM_MS = 2000; // сессия только открылась — детектор ещё не слышал начала
+const TONE_QUIET = 20; // 2 с тишины — инструмент замолчал
+// Играл и заговорил: слова поставщик отдаёт через 2 с и позже, а его детектор
+// речи на ноте срабатывает лишь мельком (стенд: 0,7 с). Держится дольше —
+// это речь, уводим вниз, не дожидаясь слов.
+const TONE_VAD_SPEECH_MS = 1200;
+
+class ToneWatch {
+    constructor(now = Date.now) {
+        this.now = now;
+        this.win = [];
+        this.music = false;
+        this.wordsAt = 0;
+        this.quietRun = 0;
+        this.toldAt = 0;
+        this.vadOn = false;
+        this.vadAt = 0;
+        this.sessionAt = 0;
+    }
+    // детектор речи поставщика: 'start' | 'stop'
+    vad(state) {
+        if (state !== 'start' && state !== 'stop') return;
+        this.vadOn = state === 'start';
+        this.vadAt = this.now();
+    }
+    // открылась сессия поставщика для этого говорящего
+    opened() {
+        this.sessionAt = this.now();
+    }
+    // распознаны слова — это речь; вернёт true, если состояние сменилось
+    words() {
+        this.wordsAt = this.now();
+        if (!this.music) return false;
+        this.music = false;
+        return true;
+    }
+    // очередной кусок звука; db — его уровень, dBFS
+    chunk(db) {
+        const active = db > TONE_DB;
+        this.win.push(active);
+        if (this.win.length > TONE_WIN) this.win.shift();
+        this.quietRun = active ? 0 : this.quietRun + 1;
+        const now = this.now();
+        if (this.music) {
+            const speaking = this.vadOn && now - this.vadAt >= TONE_VAD_SPEECH_MS && now - this.vadAt <= TONE_VAD_STUCK_MS;
+            if (this.quietRun < TONE_QUIET && !speaking) return false;
+            this.music = false;
+            return true;
+        }
+        if (this.win.length < TONE_WIN || now - this.wordsAt < TONE_WORDS_MS) return false;
+        if (now - this.sessionAt < TONE_WARM_MS) return false;
+        // залип — только если в этой «речи» не прозвучало ни слова: монолог в
+        // 9 с поставщик держит одной речью, и без этого он сходил за инструмент
+        const vadStuck = this.vadOn && now - this.vadAt > TONE_VAD_STUCK_MS && this.wordsAt < this.vadAt;
+        if ((this.vadOn && !vadStuck) || (!this.vadOn && now - this.vadAt < TONE_VAD_QUIET_MS)) return false;
+        if (this.win.filter(Boolean).length < TONE_ACTIVE) return false;
+        this.music = true;
+        return true;
+    }
+}
+
+// Уровень куска PCM16 (base64), dBFS
+function dbOfPcm(b64) {
+    try {
+        const buf = Buffer.from(b64, 'base64');
+        const n = buf.length >> 1;
+        if (!n) return -120;
+        let sum = 0;
+        for (let i = 0; i < n; i++) {
+            const v = buf.readInt16LE(i * 2) / 32768;
+            sum += v * v;
+        }
+        return 10 * Math.log10(sum / n + 1e-12);
+    } catch {
+        return -120;
+    }
+}
+
 // ---------- сессия с поставщиком ----------
 //
 // Одна на пару «говорящий → целевой язык». Держится открытой, пока участник в
@@ -360,6 +460,8 @@ class Session {
         onVoice,
         onFail,
         onSpeech,
+        onWords,
+        onScript,
     }) {
         this.voice = voice || 'clone';
         // Только текст, без голоса: речь студента студенту (решение Ивана
@@ -381,6 +483,8 @@ class Session {
         // Поставщик сам замечает начало речи — задолго до перевода. По этому
         // знаку слушатель приглушает оригинал с начала фразы (Иван, 07.12).
         this.onSpeech = onSpeech;
+        this.onWords = onWords; // любые распознанные слова — речь, а не инструмент
+        this.onScript = onScript; // сменилась письменность речи: (говорит ли на языке слушателя)
         this.level = makeLeveler();
         this.heardInTurn = false;
 
@@ -519,6 +623,7 @@ class Session {
                 case 'conversation.item.input_audio_transcription.completed': {
                     const text = m.transcript || m.delta || '';
                     if (!text) break;
+                    this.onWords?.();
                     const said = scriptOf(text);
                     if (said && said !== this.heardScript) {
                         this.heardScript = said;
@@ -528,6 +633,7 @@ class Session {
                             сказано: said,
                             дублировать: said === scriptForTarget(this.target) ? 'нет' : 'переводим',
                         });
+                        this.onScript?.(this.sameAsTarget());
                     }
                     if (m.type.endsWith('completed')) this.onText?.('heard', text);
                     break;
@@ -891,10 +997,31 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
         cb?.({ ok: true, lang: want });
     });
 
+    // Инструмент или речь у этого говорящего — тем, кому его переводят голосом
+    // (translateTone { music }). Пока звучит инструмент — каждые 5 с повтор:
+    // слушатель мог войти посреди игры.
+    const tone = new ToneWatch();
+    const tellTone = (st) => {
+        const me = st.peers.get(socket.id);
+        if (!me) return;
+        tone.toldAt = Date.now();
+        for (const [id, p] of st.peers) {
+            if (id === socket.id || !p.lang || p.lang === me.lang || !(me.presenter || p.presenter)) continue;
+            io.to(id).emit('translateTone', { from: peerName, id: socket.id, music: tone.music });
+        }
+    };
+
     socket.on('translateAudio', ({ audio } = {}) => {
         if (!audio) return;
         const st = stateOf(roomId);
         if (!st.peers.has(socket.id)) return;
+        if (tone.chunk(dbOfPcm(audio)) || (tone.music && Date.now() - tone.toldAt > 5000)) {
+            if (tone.music !== tone.lastLogged) {
+                tone.lastLogged = tone.music;
+                log?.info('[Translate] звук говорящего', { room: roomId, peer: peerName, это: tone.music ? 'инструмент' : 'речь или тишина' });
+            }
+            tellTone(st);
+        }
         if (overLimit(st.sec)) return;
 
         const targets = targetsFor(st, socket.id);
@@ -940,6 +1067,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     ход: TURN(),
                     скорость: SPEECH_RATE(),
                 });
+                tone.opened();
                 session = new Session({
                     roomId,
                     fromId: socket.id,
@@ -960,8 +1088,11 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     textOnly: !withVoice,
                     log,
                     onText: (kind, text) => {
+                        // Слушателям — только перевод. «Что услышали» уходило и
+                        // им, и веб показал речь собеседника строкой «Вы» (Иван,
+                        // 07.12); по протоколу оно только говорящему.
                         for (const [id, p] of st.peers) {
-                            if (id !== socket.id && p.lang === target) {
+                            if (kind !== 'heard' && id !== socket.id && p.lang === target) {
                                 io.to(id).emit('translateText', { from: peerName, kind, text });
                             }
                         }
@@ -977,16 +1108,31 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                             }
                         }
                     },
-                    // начало речи — тем, кому этот перевод придёт голосом
-                    onSpeech: withVoice
-                        ? (state) => {
-                              for (const [id, p] of st.peers) {
-                                  if (id !== socket.id && p.lang === target && (fromPresenter || p.presenter)) {
-                                      io.to(id).emit('translateSpeech', { from: peerName, state });
-                                  }
-                              }
-                          }
-                        : null,
+                    // слова распознаны — это речь, не инструмент
+                    onWords: () => {
+                        if (tone.words()) tellTone(st);
+                    },
+                    // Говорит ли он сейчас на языке слушателя: тогда переводить
+                    // нечего, и глушить его оригинал нельзя (Иван, 07.12: «
+                    // приглушается собеседник, говорящий на языке педагога»).
+                    onScript: (same) => {
+                        for (const [id, p] of st.peers) {
+                            if (id !== socket.id && p.lang === target) {
+                                io.to(id).emit('translateTone', { from: peerName, id: socket.id, mine: same });
+                            }
+                        }
+                    },
+                    // Начало речи — тем, кому этот перевод придёт голосом; и
+                    // детектору инструмента: пока поставщик слышит речь — не он.
+                    onSpeech: (state) => {
+                        tone.vad(state);
+                        if (!withVoice) return;
+                        for (const [id, p] of st.peers) {
+                            if (id !== socket.id && p.lang === target && (fromPresenter || p.presenter)) {
+                                io.to(id).emit('translateSpeech', { from: peerName, state });
+                            }
+                        }
+                    },
                     onVoice: (b64) => {
                         // Голос — ведущим, а от ведущего — всем: студенту
                         // студента только текст, даже если сессия голосовая
@@ -1312,4 +1458,4 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
     });
 }
 
-module.exports = { enabled, allowedRoom, register, maxSec, langs, setsFor, glossaryFor, makeLeveler };
+module.exports = { enabled, allowedRoom, register, maxSec, langs, setsFor, glossaryFor, makeLeveler, ToneWatch, dbOfPcm };

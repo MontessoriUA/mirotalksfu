@@ -151,4 +151,79 @@
             revive(kind, 'silent', trackOf(r, kind));
         });
     }, 1000);
+
+    // ---------- приём: видео собеседника стоит на заставке ----------
+    //
+    // Прогон Ивана с Сергеем 07.12: камера педагога у студента не показалась,
+    // пока педагог не выключил и не включил её. Сервер при этом видел живой
+    // поток педагога, приём студенту был создан и включён — картинка просто
+    // не собиралась: скорее всего, до студента не дошёл опорный кадр, без
+    // которого видео не начинается. Своего события у этого нет — ни у
+    // отправителя, ни у получателя; заметить можно только по стоковой
+    // заставке, которая гаснет на первом показанном кадре.
+    //
+    // Сторож получателя: видео собеседника дольше 4 с на заставке — смотрим,
+    // что приходит. Элемент на паузе — запускаем. Пакеты идут, а кадров нет —
+    // просим сервер выслать опорный кадр (дважды). Не помогло или пакетов нет
+    // вовсе — просим хозяина камеры передёрнуть её. Только для видимых плиток:
+    // скрытую плитку браузер может и не показывать, и дёргать из-за неё чужую
+    // камеру нельзя. Каждый шаг сервер пишет в журнал (recv-stuck).
+    const STUCK_AGE_MS = 4000;
+    const STUCK_RESTART_AGE_MS = 8000;
+    const STUCK_STEP_MS = 3000;
+    const watched = new Map(); // consumerId -> { at, packets, step, stepAt }
+    async function recvStats(consumer) {
+        const out = { packets: 0, decoded: 0 };
+        try {
+            const rep = await consumer.getStats();
+            rep.forEach((x) => {
+                if (x.type === 'inbound-rtp' && (x.kind === 'video' || x.mediaType === 'video')) {
+                    out.packets += x.packetsReceived || 0;
+                    out.decoded += x.framesDecoded || 0;
+                }
+            });
+        } catch (e) {
+            /* статистики нет — решаем по тому, что видно */
+        }
+        return out;
+    }
+    setInterval(async () => {
+        const r = client();
+        if (!r || !r.consumers || !r.socket) return;
+        const now = Date.now();
+        for (const [cid, c] of r.consumers) {
+            if (!c || c.kind !== 'video' || c.closed) continue;
+            let st = watched.get(cid);
+            if (!st) {
+                watched.set(cid, { at: now, packets: 0, step: 0, stepAt: 0 });
+                continue;
+            }
+            if (st.done) continue;
+            const loader = document.getElementById(cid + '__loader');
+            const el = document.getElementById(cid);
+            if (!loader || !el || getComputedStyle(loader).display === 'none') {
+                st.done = true; // показалось — дальше не следим
+                continue;
+            }
+            if (now - st.at < STUCK_AGE_MS || c.paused) continue;
+            const shown = el.getBoundingClientRect().width > 0;
+            if (el.paused) el.play().catch(() => {});
+            const { packets, decoded } = await recvStats(c);
+            const flowing = packets > st.packets;
+            st.packets = packets;
+            if (!shown || now - st.stepAt < STUCK_STEP_MS || st.step >= 3) continue;
+            let step = null;
+            if (flowing && decoded === 0 && st.step < 2) step = 'keyframe';
+            else if (now - st.at >= STUCK_RESTART_AGE_MS) step = 'restart';
+            if (!step) continue;
+            st.step = step === 'restart' ? 3 : st.step + 1;
+            st.stepAt = now;
+            r.socket.emit(
+                'mmRecvStuck',
+                { consumerId: cid, step, packets, decoded, sec: Math.round((now - st.at) / 1000) },
+                () => {}
+            );
+        }
+        for (const cid of watched.keys()) if (!r.consumers.has(cid)) watched.delete(cid);
+    }, 2000);
 })();

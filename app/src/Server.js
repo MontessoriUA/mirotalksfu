@@ -2550,6 +2550,52 @@ function startServer() {
             if (typeof cb === 'function') cb({ ok });
         });
 
+        // Montemeet: видео собеседника у меня стоит на заставке, хотя приём
+        // создан и включён (прогон Ивана с Сергеем 07.12: камера педагога у
+        // студента не показалась, пока педагог не выключил и не включил её;
+        // сервер при этом видел живой поток). Сторож получателя
+        // (MontemeetRevive.js) просит по ступеням: опорный кадр — поток идёт,
+        // а картинка не собирается; не помогло или потока нет — хозяину
+        // камеры передёрнуть её (то же, что сделал Иван руками). Каждый случай
+        // — в журнал событий.
+        socket.on('mmRecvStuck', (d = {}, cb) => {
+            const reply = (x) => typeof cb === 'function' && cb(x);
+            try {
+                const room = roomList.get(socket.room_id);
+                const peer = room?.getPeer(socket.id);
+                const consumer = peer?.consumers?.get(String(d.consumerId || ''));
+                if (!consumer || consumer.closed || consumer.kind !== 'video') return reply({ error: 'нет такого приёма' });
+                let owner = null;
+                let mediaType = null;
+                for (const p of room.getPeers().values()) {
+                    const pr = p.producers?.get(consumer.producerId);
+                    if (pr) {
+                        owner = p;
+                        mediaType = pr.appData?.mediaType || null;
+                        break;
+                    }
+                }
+                const step = d.step === 'restart' ? 'restart' : 'keyframe';
+                if (step === 'keyframe') consumer.requestKeyFrame().catch(() => {});
+                else if (owner && mediaType === 'videoType') io.to(owner.id).emit('montemeetSilent', { media: 'cam' });
+                const num = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : null);
+                montemeetEvents.note(socket.room_id, {
+                    ev: 'recv-stuck',
+                    peer: peer.peer_name,
+                    from: owner?.peer_name || null,
+                    media: mediaType === 'screenType' ? 'screen' : 'cam',
+                    step,
+                    packets: num(d.packets),
+                    decoded: num(d.decoded),
+                    sec: num(d.sec),
+                });
+                log.info('[Montemeet] приём видео застрял', { room: socket.room_id, кто: peer.peer_name, чей: owner?.peer_name, шаг: step });
+                reply({ ok: true, step });
+            } catch (e) {
+                reply({ error: e.message });
+            }
+        });
+
         socket.on('clientError', (error) => {
             try {
                 log.error('Client error', error.message);

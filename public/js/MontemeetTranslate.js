@@ -36,25 +36,19 @@ const MontemeetTranslate = (() => {
     const SELF_LEVEL = 0.02; // выше этого считаем, что человек говорит
     const SELF_HOLD_MS = 700; // держим после того, как он замолчал
     let selfUntil = 0;
-    // Приглушение ведём плавно и с удержанием. Резкий скачок громкости слышен
-    // сам по себе, а между кусками перевода приходят паузы в полсекунды — на
-    // них приглушение отпускало и тут же возвращалось, и оригинал «дёргался»
-    // (Иван, 24.11). Удержание длиннее этих пауз, спад быстрый, возврат мягкий.
-    const DUCK_HOLD_MS = 900; // держим приглушение после конца куска
-    const DUCK_DOWN_MS = 120; // уводим вниз быстро — иначе перевод начинается в шуме
-    const DUCK_UP_MS = 600; // возвращаем мягко
+    // Приглушение — от обратного (Иван, 07.12, после прогона с Сергеем): «всегда
+    // занижаем; а если НЕ речь — стабильно нормальный уровень». Раньше
+    // оригинал звучал громко, пока поставщик не заметит речь, и начало каждой
+    // фразы шло в полную силу, а глушились при этом все собеседники разом.
+    // Теперь у каждого говорящего свой уровень: тот, кого мне переводят
+    // голосом, всегда приглушён; громко — только если он играет (сервер
+    // узнаёт «звук без слов», translateTone music) или говорит на моём языке
+    // (translateTone mine) — переводить тогда нечего. На разговорном уроке
+    // громкость не прыгает вовсе. Переходы мягкие.
+    const DUCK_HOLD_MS = 900; // под звучащим переводом держим приглушение и у инструмента
+    const DUCK_DOWN_MS = 400; // вниз
+    const DUCK_UP_MS = 1500; // вверх — ещё мягче
     const DUCK_TICK_MS = 40;
-    // Приглушение с начала фразы (Иван, 07.12): «голос сначала громкий, потом
-    // его забивает — если ожидается перевод моих слов, давать его приглушённым
-    // с самого начала». Перевод приходит через 2–3 с после начала речи, и всё
-    // это время оригинал звучал в полную силу. Теперь сервер передаёт знак
-    // поставщика «началась речь» (translateSpeech) — и мы уводим оригинал вниз
-    // сразу. Держим недолго, пока не подтвердится: распознаны слова — ждём
-    // перевод дольше; ложная тревога (поставщик принял за речь инструмент) —
-    // отпускаем через пару секунд, чтобы рояль не сидел приглушённым.
-    const SPEECH_DUCK_START_MS = 2000; // началась речь — пока не подтверждено
-    const SPEECH_DUCK_TEXT_MS = 4500; // распознаны слова — перевод точно будет
-    const SPEECH_DUCK_STOP_MS = 3500; // речь кончилась — перевод ещё догоняет
     const JITTER_S = 0.12; // запас перед началом воспроизведения — против заикания
     const SEND_TAIL_MS = 600; // сколько ещё не слать свой звук после перевода
     const SEND_TAIL_LOOP_MS = 200; // с петлёй эхоподавитель помогает — хвост короче
@@ -78,8 +72,18 @@ const MontemeetTranslate = (() => {
     let loopPc = null;
     let playAt = 0;
     const queued = []; // запланированные куски — чтобы было что гасить
-    let duckUntil = 0;
     let duckTimer = null;
+    // По каждому говорящему (id сокета): играет ли он (music), говорит ли на
+    // моём языке (mine), до какого момента звучит его перевод (playUntil) и
+    // текущий уровень его оригинала (level).
+    const toneOf = new Map();
+    const toneFor = (id) => {
+        if (!toneOf.has(id)) toneOf.set(id, { music: false, mine: false, playUntil: 0, level: 1 });
+        return toneOf.get(id);
+    };
+    // Кто в переводе и на каком языке — из translateState
+    let roomPeers = [];
+    const idOfName = (name) => roomPeers.find((p) => p.name === name)?.id || null;
     let muteSendUntil = 0; // до какого момента не отправляем свой звук переводчику
     // Ворота по замеру (см. «измеритель утечки» ниже): пока доверия нет, они
     // стоят, как раньше; доверие ставит и снимает gateStep раз в секунду.
@@ -128,37 +132,71 @@ const MontemeetTranslate = (() => {
     // приглушится — поэтому на музыкальных уроках перевод и должен звучать
     // только в паузах, а это задача детектора речи.
 
-    let duckLevel = 1; // текущий множитель громкости оригинала
     let duckWarned = false;
 
-    // Раскладываем текущий уровень по звучащим элементам. Ищем по всему
-    // документу, а не в одном контейнере: звук собеседника может идти и через
-    // <video>, и элементы пересоздаются по ходу урока. Своё превью всегда
-    // muted — его не трогаем, как и сам перевод.
-    function applyDuckLevel() {
-        const els = document.querySelectorAll('audio, video');
+    // Переводят ли мне этого говорящего голосом — то же правило, что у сервера
+    // (targetsFor): языки разные, и говорит ведущий или слушаю я-ведущий.
+    function translatedForMe(id) {
+        if (!on || !myLang) return false;
+        const p = roomPeers.find((x) => x.id === id);
+        return !!p && !!p.lang && p.lang !== myLang && (!!p.presenter || iAmPresenter);
+    }
+    function targetOf(id, now) {
+        if (!translatedForMe(id)) return 1;
+        const t = toneFor(id);
+        if (t.mine) return 1;
+        if (t.music && now >= t.playUntil) return 1;
+        return DUCK;
+    }
+    // Чей звук в элементе: у стоковых <audio> собеседника — атрибут volumeBar
+    // «<peer_id>___pVolume».
+    const peerOfEl = (el) => String(el.getAttribute('volumeBar') || '').split('___')[0] || null;
+
+    // Раскладываем уровни по звучащим элементам. Ищем по всему документу:
+    // элементы пересоздаются по ходу урока. Своё превью всегда muted — его не
+    // трогаем, как и сам перевод. Возвращает, всё ли уже на полной громкости.
+    function applyDuckLevel(stepDown = 1, stepUp = 1) {
+        const now = Date.now();
+        // Два приглушения разом: свой уровень говорящего и под свою речь
+        // (эхоподавителю) — берём то, что тише.
+        const self = now < selfUntil ? SELF_DUCK : 1;
+        let settled = self === 1;
         let touched = 0;
-        // Два приглушения разом: под перевод и под свою речь. Берём то, что
-        // тише, — иначе они спорили бы друг с другом.
-        const self = Date.now() < selfUntil ? SELF_DUCK : 1;
-        const level = Math.min(duckLevel, self);
-        for (const el of els) {
+        const seen = new Set();
+        for (const el of document.querySelectorAll('audio, video')) {
             if (el.muted || el.dataset.mmTranslate === '1') continue;
+            const id = peerOfEl(el);
+            let level = 1;
+            if (id) {
+                const t = toneFor(id);
+                if (!seen.has(id)) {
+                    seen.add(id);
+                    const target = targetOf(id, now);
+                    if (t.level !== target) {
+                        const step = target < t.level ? stepDown : stepUp;
+                        t.level = Math.abs(target - t.level) <= step ? target : t.level + (target > t.level ? step : -step);
+                    }
+                }
+                level = t.level;
+                if (level !== 1 || targetOf(id, now) !== 1) settled = false;
+            }
             if (el.dataset.mmFullVolume === undefined) el.dataset.mmFullVolume = String(el.volume ?? 1);
             const full = Number(el.dataset.mmFullVolume) || 1;
-            el.volume = Math.max(0, Math.min(1, full * level));
+            el.volume = Math.max(0, Math.min(1, full * Math.min(level, self)));
             touched++;
         }
-        if (!touched && duckLevel < 1 && !duckWarned) {
+        if (!touched && on && !duckWarned) {
             duckWarned = true;
             log('приглушать нечего: звучащих элементов не нашлось');
         }
+        return settled;
     }
 
     function setDuck(active) {
-        // мгновенная установка — только когда перевод выключают совсем
-        duckUntil = 0;
-        duckLevel = active ? DUCK : 1;
+        // мгновенно — только когда перевод выключают совсем
+        if (!active) {
+            for (const t of toneOf.values()) t.level = 1;
+        }
         applyDuckLevel();
     }
 
@@ -167,17 +205,10 @@ const MontemeetTranslate = (() => {
         const down = (1 - DUCK) / Math.max(1, DUCK_DOWN_MS / DUCK_TICK_MS);
         const up = (1 - DUCK) / Math.max(1, DUCK_UP_MS / DUCK_TICK_MS);
         duckTimer = setInterval(() => {
-            const target = Date.now() < duckUntil ? DUCK : 1;
-            if (duckLevel !== target) {
-                const step = target < duckLevel ? down : up;
-                duckLevel =
-                    Math.abs(target - duckLevel) <= step ? target : duckLevel + (target > duckLevel ? step : -step);
-            }
-            // Раскладываем уровень каждый такт: он зависит не только от
-            // перевода, но и от того, говорит ли человек прямо сейчас.
-            applyDuckLevel();
-            // Останавливаемся, когда оба приглушения отпустили.
-            if (duckLevel === 1 && target === 1 && Date.now() >= selfUntil) {
+            // Пока перевод включён, такт идёт всегда: уровень зависит от того,
+            // кто сейчас играет, кто на каком языке и не говорю ли я сам.
+            const settled = applyDuckLevel(down, up);
+            if (!on && settled) {
                 clearInterval(duckTimer);
                 duckTimer = null;
             }
@@ -513,12 +544,12 @@ const MontemeetTranslate = (() => {
         return out.subarray(0, o);
     }
 
-    function playPcm16(b64) {
+    function playPcm16(b64, from) {
         try {
             if (!playCtx || !playDest) {
                 // первый кусок приходит до того, как вывод готов: поднимаем и
                 // проигрываем следом, иначе потеряем начало фразы
-                ensureOutput().then(() => playPcm16(b64));
+                ensureOutput().then(() => playPcm16(b64, from));
                 return;
             }
             if (playCtx.state !== 'running') playCtx.resume().catch(() => {});
@@ -612,7 +643,12 @@ const MontemeetTranslate = (() => {
             // длинный: там вся надежда на ворота.
             const tail = loopPc ? SEND_TAIL_LOOP_MS : SEND_TAIL_MS;
             muteSendUntil = Math.max(muteSendUntil, Date.now() + endsInMs + tail);
-            duckUntil = Math.max(duckUntil, Date.now() + endsInMs + DUCK_HOLD_MS);
+            // под звучащим переводом его говорящий приглушён, даже если играет
+            const fromId = idOfName(from);
+            if (fromId) {
+                const t = toneFor(fromId);
+                t.playUntil = Math.max(t.playUntil, Date.now() + endsInMs + DUCK_HOLD_MS);
+            }
             duckNow();
             markVoice(true);
             clearTimeout(playPcm16._off);
@@ -721,6 +757,10 @@ const MontemeetTranslate = (() => {
 
         socket.on('translateState', (d = {}) => {
             revealUi();
+            if (Array.isArray(d.peers)) {
+                roomPeers = d.peers;
+                duckNow();
+            }
             if (d.on === false) {
                 log('перевод выключен сервером:', d.reason || '');
                 stop();
@@ -769,20 +809,24 @@ const MontemeetTranslate = (() => {
 
         socket.on('translateVoice', (d = {}) => {
             revealUi();
-            if (d.audio) playPcm16(d.audio);
+            if (d.audio) playPcm16(d.audio, d.from);
+        });
+        // Говорящий играет или говорит на моём языке (07.12) — его оригинал
+        // звучит в полную силу; иначе — приглушён.
+        socket.on('translateTone', (d = {}) => {
+            if (!d.id) return;
+            const t = toneFor(d.id);
+            if (typeof d.music === 'boolean') t.music = d.music;
+            if (typeof d.mine === 'boolean') t.mine = d.mine;
+            duckNow();
         });
 
         // Сервер сам говорит, что перевод в комнате есть, — это надёжнее пробы.
         // Тому, кого педагог впускает из зала ожидания, обработчики достаются
         // только в момент впуска, а наши попытки к тому времени кончаются, и
         // кнопка не появляется вовсе (стенд 24.11).
-        socket.on('translateSpeech', (d = {}) => {
-            if (!on) return;
-            const hold =
-                d.state === 'text' ? SPEECH_DUCK_TEXT_MS : d.state === 'stop' ? SPEECH_DUCK_STOP_MS : SPEECH_DUCK_START_MS;
-            duckUntil = Math.max(duckUntil, Date.now() + hold);
-            duckNow();
-        });
+        // translateSpeech (начало речи) вебу больше не нужен: оригинал и так
+        // приглушён с самого начала — сервер шлёт его для приложения.
         socket.on('translateChoices', (d = {}) => {
             choices = d;
             // голос студентов: запомненный их устройствами или выбранный сейчас
@@ -893,6 +937,7 @@ const MontemeetTranslate = (() => {
         }
         on = true;
         myLang = lang;
+        duckNow(); // оригинал тех, кого мне переводят, — сразу вниз
         meter = new LeakMeter();
         gateTrusted = false;
         gatedMs = passedMs = 0;
@@ -2293,6 +2338,10 @@ const MontemeetTranslate = (() => {
             // «Что услышали» — свои слова над субтитрами (Иван, 07.12; 24.11
             // решали не показывать, теперь нужно — видно, верно ли поняли).
             if (d.kind === 'heard') {
+                // только свои слова: чужое «услышали» сервер раньше слал и
+                // слушателям, и речь собеседника попадала в строку «Вы» (07.12)
+                const me = roomPeers.find((p) => p.id === socket?.id)?.name;
+                if (me && d.from && d.from !== me) return;
                 if (mineSw.checked) showMine(String(d.text || ''));
                 return;
             }

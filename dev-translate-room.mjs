@@ -17,6 +17,9 @@
 //   same-speech — говорящий перешёл на язык слушателя: перевод не дублирует
 //             его живую речь;
 //   lobby      — ожидающему в зале перевод не дают.
+//   tone       — оригинал по каждому говорящему (07.12): речь педагога — не «инструмент»; ноты без слов —
+//                «инструмент» (громко), тишина — обратно; студент заговорил на языке педагога — педагогу
+//                «на твоём языке» (не глушить). Ходит к поставщику, как pair.
 //
 // Сценарий pair ходит к настоящему поставщику и тратит несколько секунд звука
 // (доли цента). Остальные денег не стоят.
@@ -657,6 +660,102 @@ async function speechSignal() {
     }
 }
 
+// Ноты без слов, 16 кГц PCM16, кусками по 100 мс: мелодия из тонов с обертонами, по 400 мс на ноту
+function musicChunks(seconds = 6) {
+    const rate = 16000;
+    const notes = [262, 330, 392, 523, 392, 330, 294, 349, 440, 349, 294, 247];
+    const pcm = Buffer.alloc(seconds * rate * 2);
+    for (let i = 0; i < seconds * rate; i++) {
+        const t = i / rate;
+        const f = notes[Math.floor(t / 0.4) % notes.length];
+        const within = (t % 0.4) / 0.4;
+        const env = Math.min(1, within * 20) * (1 - 0.5 * within);
+        const v = 0.22 * env * (Math.sin(2 * Math.PI * f * t) + 0.4 * Math.sin(4 * Math.PI * f * t) + 0.2 * Math.sin(6 * Math.PI * f * t));
+        pcm.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(v * 32767))), i * 2);
+    }
+    const out = [];
+    for (let i = 0; i < pcm.length; i += 3200) out.push(pcm.subarray(i, i + 3200).toString('base64'));
+    return out;
+}
+
+async function tone() {
+    if (!live.TRANSLATE_KEY) {
+        check('tone', { ключЕсть: false });
+        return;
+    }
+    const server = await startServer(live);
+    const silence = Buffer.alloc(3200).toString('base64');
+    const send = async (c, chunks) => {
+        for (const ch of chunks) {
+            c.emit('translateAudio', { audio: ch });
+            await delay(100);
+        }
+    };
+    const tonesOf = (c) => c.events.filter((e) => e.name === 'translateTone').map((e) => e.data);
+    try {
+        const t = await join(ROOM, PRESENTER);
+        const s = await join(ROOM, 'TrEn');
+        await t.c.emit('translateJoin', { lang: 'ru' }, true);
+        await s.c.emit('translateJoin', { lang: 'en' }, true);
+
+        // 1. педагог говорит — «инструмента» у студента быть не должно
+        const tS = Date.now();
+        // монолог: три фразы подряд без пауз
+        await send(t.c, [...pcmChunks('piano-03'), ...pcmChunks('piano-01'), ...pcmChunks('piano-02')]);
+        if (process.env.TONE_DEBUG) {
+            console.log('    речь:', s.c.events.filter((e) => /translate(Speech|Tone)/.test(e.name)).map((e) => `${e.at - tS}мс ${e.name} ${JSON.stringify(e.data).slice(0, 60)}`).join('\n          '));
+        }
+        await send(t.c, Array(25).fill(silence));
+        const afterSpeech = tonesOf(s.c).filter((d) => d.music === true).length;
+
+        // 2. педагог играет ноты 6 с — «инструмент»; потом 2,5 с тишины — обратно
+        s.c.events.length = 0;
+        const t0 = Date.now();
+        let musicAt = null;
+        const watch = setInterval(() => {
+            if (musicAt === null && tonesOf(s.c).some((d) => d.music === true)) musicAt = Date.now() - t0;
+        }, 50);
+        await send(t.c, musicChunks(6));
+        await send(t.c, Array(28).fill(silence));
+        clearInterval(watch);
+        if (process.env.TONE_DEBUG) {
+            console.log('    ноты:', s.c.events.filter((e) => /translate(Speech|Tone)/.test(e.name)).map((e) => `${e.at - t0}мс ${e.name} ${JSON.stringify(e.data).slice(0, 60)}`).join('\n          '));
+        }
+        const seq = tonesOf(s.c).map((d) => d.music);
+
+        // 2а. играл и сразу заговорил — вниз, не дожидаясь конца фразы
+        s.c.events.length = 0;
+        await send(t.c, musicChunks(4));
+        const tSpeak = Date.now();
+        await send(t.c, [...pcmChunks('piano-01'), ...pcmChunks('piano-02')]);
+        await send(t.c, Array(25).fill(silence));
+        const downAt = s.c.events.find((e) => e.name === 'translateTone' && e.data?.music === false && e.at >= tSpeak);
+        const speakDownMs = downAt ? downAt.at - tSpeak : null;
+
+        // 3. студент говорит по-русски — педагогу «на твоём языке»
+        t.c.events.length = 0;
+        await send(s.c, pcmChunks());
+        await send(s.c, Array(25).fill(silence));
+        const mine = tonesOf(t.c).filter((d) => typeof d.mine === 'boolean');
+
+        check('tone', {
+            речьНеИнструмент: afterSpeech === 0,
+            нотыИнструмент: musicAt !== null && musicAt < 4500,
+            тишинаОбратно: seq.length > 1 && seq[seq.length - 1] === false,
+            заговорилПослеИгрыВниз: speakDownMs !== null && speakDownMs < 3000,
+            студентНаЯзыкеПедагога: mine.some((d) => d.mine === true),
+        });
+        console.log(
+            `    «инструмент» через ${musicAt} мс после начала нот; ход: ${seq.join(' → ')}; ` +
+                `заговорил после игры — вниз через ${speakDownMs} мс; педагогу: ${JSON.stringify(mine).slice(0, 80)}`
+        );
+        t.c.close();
+        s.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
 async function sameLang() {
     const server = await startServer(live);
     try {
@@ -712,6 +811,7 @@ const all = {
     'concert-default': concertDefault,
     'reset-on-empty': resetOnEmpty,
     'speech-signal': speechSignal,
+    tone,
 };
 const only = process.argv[2];
 if (only && !all[only]) {
