@@ -898,3 +898,15 @@ body.montemeet-fit-big #videoMediaContainer [focus-mode] video {
         gap: 10px !important;
     }
 }
+
+/* Меню доски: сток сжимает его до 130px, а пункты в нём от 240px — русские и
+   украинские подписи («Добавить изображение», «Добавить прямоугольник»)
+   обрезались (Иван, 07.12). Ширина — по подписям, меню прижато к правому краю
+   кнопки (dropdown-menu-end в Room.html) и не выходит за экран. */
+#whiteboard .whiteboard-header-options .dropdown-menu {
+    max-width: min(340px, calc(100vw - 16px));
+    width: max-content;
+}
+#whiteboard .whiteboard-header-options .dropdown-menu button {
+    white-space: nowrap;
+}

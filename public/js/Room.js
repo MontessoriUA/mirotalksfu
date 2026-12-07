@@ -478,6 +478,7 @@ async function initClient() {
         setTippy('whiteboardObjectBtn', 'Object mode', 'bottom');
         setTippy('whiteboardUndoBtn', 'Undo', 'bottom');
         setTippy('whiteboardRedoBtn', 'Redo', 'bottom');
+        setTippy('whiteboardCleanBtn', 'Clean the board', 'bottom'); // Montemeet: кнопка теперь в ряду доски
         setTippy('whiteboardLockBtn', 'Toggle Lock whiteboard', 'right');
         setTippy('whiteboardUnlockBtn', 'Toggle Lock whiteboard', 'right');
         setTippy('whiteboardCloseBtn', 'Close', 'bottom');
