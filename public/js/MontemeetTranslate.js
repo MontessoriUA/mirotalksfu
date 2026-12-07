@@ -785,10 +785,22 @@ const MontemeetTranslate = (() => {
         });
         socket.on('translateChoices', (d = {}) => {
             choices = d;
+            // голос студентов: запомненный их устройствами или выбранный сейчас
+            if (['female', 'male'].includes(d.studentVoice)) ui?.setVoice?.('student', d.studentVoice);
             ui?.paintChoices?.();
+        });
+        // Педагог выбрал голос студентов — запоминаем у себя (07.12).
+        socket.on('translateMyVoice', (d = {}) => {
+            if (!['female', 'male'].includes(d.voice)) return;
+            try {
+                localStorage.setItem(MY_VOICE, d.voice);
+            } catch {
+                /* не сохранилось — в следующий раз голос общий */
+            }
         });
         socket.on('mmTranslateReady', (d = {}) => {
             if (d.presenter) iAmPresenter = true;
+            else tellMyVoice();
             if (Array.isArray(d.langs) && d.langs.length) keepLangs(d.langs);
             lastOwnVoice = !!d.ownVoice;
             lastServerVoice = d.voice || '';
@@ -797,6 +809,17 @@ const MontemeetTranslate = (() => {
         });
 
         probeRoom();
+    }
+
+    // Студент: напомнить серверу голос, который педагог выбрал ему раньше.
+    function tellMyVoice() {
+        let v = null;
+        try {
+            v = localStorage.getItem(MY_VOICE);
+        } catch {
+            /* памяти нет */
+        }
+        if (socket && ['female', 'male'].includes(v)) socket.emit('translateMyVoice', { voice: v }, () => {});
     }
 
     // Проба: пустой язык сервер отвергает, но сам факт ответа говорит, что в
@@ -882,6 +905,7 @@ const MontemeetTranslate = (() => {
     function stop() {
         if (!on) return;
         on = false;
+        ui?.hideMine?.(); // свои слова гаснут вместе с переводом
         // сводка в консоль: сколько пауз выкинули — видно, работает ли догон
         if (squeezedS > 0) log('за включение ужато пауз: ' + squeezedS.toFixed(1) + ' с');
         clearInterval(gateTimer);
@@ -1138,10 +1162,16 @@ const MontemeetTranslate = (() => {
     const SAVED_SUBS = 'mmTranslateSubs';
     const SAVED_GAIN = 'mmTranslateGain';
     const SAVED_STUDENT = 'mmTranslateStudentLang';
-    const SAVED_VOICE = 'mmTranslateVoice';
-    // Предлагали ли уже этому педагогу его собственный голос: предложение
-    // одноразовое, дальше решает он сам.
-    const OWN_VOICE_SEEN = 'mmTranslateOwnVoiceSeen';
+    // Голос педагога, который он выбрал сам (07.12). Прежний общий ключ
+    // mmTranslateVoice ставил один выбор обеим сторонам: «как говорящий»
+    // попадал студенту, у которого такой кнопки нет, — и у студента не был
+    // выбран никакой голос, а у педагога оставался женский вместо своего
+    // (Иван, 07.12). Старый ключ больше не читаем.
+    const SAVED_TEACHER_VOICE = 'mmTranslateTeacherVoice';
+    // Голос, который педагог выбрал этому студенту, — на устройстве студента:
+    // войдёт на урок снова — сервер переведёт его тем же голосом.
+    const MY_VOICE = 'mmTranslateMyVoice';
+    const SAVED_MINE = 'mmTranslateMine';
 
     const CSS = `
 #mmTr, #mmTrToast {
@@ -1286,7 +1316,24 @@ const MontemeetTranslate = (() => {
     bottom: max(calc(env(safe-area-inset-bottom, 0px) + 96px), calc(var(--mm-bar-space, 0px) + 12px));
     width: min(760px, calc(100vw - 32px));
     font-size: clamp(17px, 2.2vw, 22px); line-height: 1.4;
-    pointer-events: none; opacity: 0; transition: opacity .18s;
+    pointer-events: none;
+}
+/* субтитры собеседника и свои слова гаснут каждые сами по себе */
+#mmTrSubs .mmTrMain, #mmTrSubs .mmTrMine { opacity: 0; transition: opacity .18s; }
+#mmTrSubs[data-show="1"] .mmTrMain, #mmTrSubs .mmTrMine[data-show="1"] { opacity: 1; }
+/* Свои слова: одна-две строки мелким бледным шрифтом, «Вы» слева. Место
+   держат всегда — субтитры собеседника под ними не прыгают. */
+#mmTrSubs .mmTrMine {
+    display: flex; align-items: flex-end; gap: 8px; margin-bottom: 6px;
+    padding: 4px 12px; border-radius: 8px; background: rgba(0,0,0,.45);
+    font-size: 13.5px; line-height: 1.4; color: rgba(255,255,255,.78);
+}
+/* «Вы» — на одной линии с последней строкой: текст прижат к низу окна */
+#mmTrSubs .mmTrMineWho { flex: none; font-size: 11px; font-weight: 700; opacity: .8; line-height: 1.9; }
+#mmTrSubs .mmTrMineWin { position: relative; flex: 1; height: 2.8em; overflow: hidden; }
+#mmTrSubs .mmTrMineText {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    white-space: pre-wrap; overflow-wrap: anywhere; font-style: italic;
 }
 #mmTrSubs .mmTrSubsBox { padding: 6px 14px; border-radius: 10px; background: rgba(0,0,0,.66); }
 /* Окно ровно в две строки: обрезаем по границе строки, а не по краю полосы —
@@ -1357,7 +1404,6 @@ const MontemeetTranslate = (() => {
 #mmTrPanel .mmTrSep { height: 1px; background: rgba(255,255,255,.1); margin: 14px 0 4px; }
 #mmTrPanel h4 { display: flex; align-items: center; justify-content: space-between; }
 #mmTrOff { font-size: 12.5px; line-height: 1.4; opacity: .7; margin: 10px 0 2px; }
-#mmTrSubs[data-show="1"] { opacity: 1; }
 #mmTrSubs .mmTrWho {
     display: inline-block; margin-bottom: 4px; padding: 1px 8px; border-radius: 6px;
     background: rgba(0,0,0,.5); color: rgba(255,255,255,.85);
@@ -1605,6 +1651,9 @@ const MontemeetTranslate = (() => {
             '<span class="mmTrSwitch"><input type="checkbox" id="mmTrOn"><i></i></span></div>' +
             '<div class="mmTrRow"><label for="mmTrSubsOn">Субтитры</label>' +
             '<span class="mmTrSwitch"><input type="checkbox" id="mmTrSubsOn" checked><i></i></span></div>' +
+            '<div class="mmTrRow" title="Как вашу речь расслышал переводчик — видно, верно ли вас поняли">' +
+            '<label for="mmTrMineOn">Мои слова</label>' +
+            '<span class="mmTrSwitch"><input type="checkbox" id="mmTrMineOn" checked><i></i></span></div>' +
             '<div class="mmTrRow"><label for="mmTrVol">Громкость перевода</label>' +
             // шаг 10 % — как в мобе (решение Ивана 27.11)
             '<input type="range" id="mmTrVol" min="20" max="100" step="10" value="50"></div>' +
@@ -1612,9 +1661,14 @@ const MontemeetTranslate = (() => {
 
         const subs = document.createElement('div');
         subs.id = 'mmTrSubs';
+        // Сверху — свои слова, как их расслышал переводчик (Иван, 07.12):
+        // мельче и бледнее, отдельной полоской над субтитрами собеседника,
+        // чтобы не путались с ними и не сдвигали их.
         subs.innerHTML =
-            '<span class="mmTrWho"></span>' +
-            '<div class="mmTrSubsBox"><div class="mmTrSubsWin"><div class="mmTrSubsText"></div></div></div>';
+            '<div class="mmTrMine"><span class="mmTrMineWho">Вы</span>' +
+            '<div class="mmTrMineWin"><div class="mmTrMineText"></div></div></div>' +
+            '<div class="mmTrMain"><span class="mmTrWho"></span>' +
+            '<div class="mmTrSubsBox"><div class="mmTrSubsWin"><div class="mmTrSubsText"></div></div></div></div>';
 
         const toast = document.createElement('div');
         toast.id = 'mmTrToast';
@@ -1649,6 +1703,7 @@ const MontemeetTranslate = (() => {
         };
         const offEl = panel.querySelector('#mmTrOff');
         const subsSw = panel.querySelector('#mmTrSubsOn');
+        const mineSw = panel.querySelector('#mmTrMineOn');
         const volEl = panel.querySelector('#mmTrVol');
         const note = panel.querySelector('#mmTrNote');
         const onRow = panel.querySelector('#mmTrOnRow');
@@ -1694,11 +1749,7 @@ const MontemeetTranslate = (() => {
             if (iAmPresenter) teachSel.value = mine;
             else studentSel.value = mine;
             subsSw.checked = localStorage.getItem(SAVED_SUBS) !== '0';
-            const v = localStorage.getItem(SAVED_VOICE);
-            if (v && ['clone', 'female', 'male'].includes(v)) {
-                setVoice('teacher', v);
-                setVoice('student', v);
-            }
+            mineSw.checked = localStorage.getItem(SAVED_MINE) !== '0';
             const st = localStorage.getItem(SAVED_STUDENT);
             if (st && LANGS.some(([x]) => x === st) && iAmPresenter) studentSel.value = st;
             // сохранённое при прежнем шаге 5 % приводим к ближайшему десятку
@@ -1837,46 +1888,27 @@ const MontemeetTranslate = (() => {
         // своего голоса ещё не было, — выбор сохранён и перекрывал умолчание
         // (заход 26.11). Поэтому при первом появлении своего голоса ставим его
         // и помечаем, что предлагали; дальше выбор педагога снова главнее.
+        // Голос педагога (Иван, 07.12): свой записанный, если есть, иначе по
+        // полу из справочника школы (его называет сервер); выбранный самим
+        // педагогом на этом устройстве — главнее. «Как говорящий» без записи
+        // не ставим: кнопки нет, и выбранным оказывалось ничего.
         ui.setOwnVoice = (yes, serverVoice) => {
             const b = voiceBox.teacher.querySelector('button[data-v="clone"]');
-            if (!yes) {
-                // Голос не записан — кнопки нет. Ставим то, что умолчанием
-                // считает сервер: он берёт голос по полу педагога из справочника
-                // школы, а панель показывала женский независимо от этого и при
-                // включении перевода пересиливала сервер своим значком. Прежний
-                // выбор педагога не трогаем — кроме «как говорящего», который
-                // иначе остался бы висеть на скрытой кнопке.
-                if (b) b.hidden = true;
-                let chosen = null;
-                try {
-                    chosen = localStorage.getItem(SAVED_VOICE);
-                } catch {
-                    /* памяти нет — считаем, что выбора не было */
-                }
-                if ((!chosen || chosen === 'clone') && ['female', 'male'].includes(serverVoice)) {
-                    setVoice('teacher', serverVoice);
-                }
-                return;
-            }
             if (b) {
-                b.hidden = false;
-                b.title = 'Ваш голос — записан заранее, перевод не задерживает';
+                b.hidden = !yes;
+                if (yes) b.title = 'Ваш голос — записан заранее, перевод не задерживает';
             }
-            let offered = null;
+            let chosen = null;
             try {
-                offered = localStorage.getItem(OWN_VOICE_SEEN);
+                chosen = localStorage.getItem(SAVED_TEACHER_VOICE);
             } catch {
-                /* памяти нет — предложим снова при следующем заходе */
+                /* памяти нет — по умолчанию */
             }
-            if (offered) return;
-            setVoice('teacher', 'clone');
-            try {
-                localStorage.setItem(OWN_VOICE_SEEN, '1');
-                localStorage.setItem(SAVED_VOICE, 'clone');
-            } catch {
-                /* не сохранилось — не беда */
-            }
+            if (!['clone', 'female', 'male'].includes(chosen) || (chosen === 'clone' && !yes)) chosen = null;
+            const byServer = ['female', 'male'].includes(serverVoice) ? serverVoice : 'female';
+            setVoice('teacher', chosen || (yes ? 'clone' : byServer));
         };
+        ui.setVoice = setVoice;
 
         ui.setOwnVoice(lastOwnVoice, lastServerVoice);
 
@@ -2007,10 +2039,14 @@ const MontemeetTranslate = (() => {
                 if (!b || !iAmPresenter || secondTeacher()) return;
                 const v = b.dataset.v;
                 setVoice(side, v);
-                try {
-                    localStorage.setItem(SAVED_VOICE, v);
-                } catch {
-                    /* не сохранилось — не беда */
+                // свой голос педагог помнит у себя; голос студентов запомнят
+                // их устройства (сервер разошлёт им translateMyVoice)
+                if (side === 'teacher') {
+                    try {
+                        localStorage.setItem(SAVED_TEACHER_VOICE, v);
+                    } catch {
+                        /* не сохранилось — не беда */
+                    }
                 }
                 socket.emit('translateVoiceMode', { side, voice: v }, (r) => {
                     if (r && r.error) note.textContent = 'не вышло: ' + r.error;
@@ -2120,6 +2156,38 @@ const MontemeetTranslate = (() => {
             if (drop > 0) subtitles.trim(drop);
         });
 
+        // Свои слова: фраза приходит целиком, когда переводчик её закрыл.
+        // Держим хвост в две строки; через 6 с тишины гасим и забываем.
+        const mineEl = subs.querySelector('.mmTrMine');
+        const mineText = subs.querySelector('.mmTrMineText');
+        const MINE_HOLD_MS = 6000;
+        let mineBuf = '';
+        let mineTimer = null;
+        function hideMine() {
+            clearTimeout(mineTimer);
+            mineEl.dataset.show = '0';
+            mineBuf = '';
+        }
+        function showMine(text) {
+            const t = text.trim();
+            if (!t) return;
+            mineBuf = (mineBuf ? mineBuf + ' ' : '') + t;
+            if (mineBuf.length > 400) mineBuf = mineBuf.slice(-400);
+            mineText.textContent = mineBuf;
+            mineEl.dataset.show = '1';
+            clearTimeout(mineTimer);
+            mineTimer = setTimeout(hideMine, MINE_HOLD_MS);
+        }
+        ui.hideMine = hideMine;
+        mineSw.onchange = () => {
+            try {
+                localStorage.setItem(SAVED_MINE, mineSw.checked ? '1' : '0');
+            } catch {
+                /* не сохранилось — не беда */
+            }
+            if (!mineSw.checked) hideMine();
+        };
+
         onText.push((d) => {
             if (d.kind === 'lang') {
                 if (d.lang) mySel().value = d.lang;
@@ -2184,10 +2252,12 @@ const MontemeetTranslate = (() => {
                 applyRole();
                 return;
             }
-            // «что услышали» в панели не показываем (решение Ивана 24.11):
-            // педагогу на уроке важен перевод, а не отладочная строка. В журнал
-            // сервера оно по-прежнему пишется.
-            if (d.kind === 'heard') return;
+            // «Что услышали» — свои слова над субтитрами (Иван, 07.12; 24.11
+            // решали не показывать, теперь нужно — видно, верно ли поняли).
+            if (d.kind === 'heard') {
+                if (mineSw.checked) showMine(String(d.text || ''));
+                return;
+            }
             if (d.kind === 'translated') {
                 if (subsSw.checked) subtitles.push(d.from || '', String(d.text || ''));
             }

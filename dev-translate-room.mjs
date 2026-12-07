@@ -272,8 +272,12 @@ async function pair() {
         // текстом, голос — от ведущего и ведущему (сценарий student-text).
         const a = await join(ROOM, PRESENTER);
         const b = await join(ROOM, 'TrZh');
+        // третий — с другим языком: у речи ведущего две сессии, а «что
+        // услышали» ему должно приходить одно, не по разу на язык (07.12)
+        const e = await join(ROOM, 'TrEn');
         const ra = await a.c.emit('translateJoin', { lang: 'ru' }, true);
         const rb = await b.c.emit('translateJoin', { lang: 'zh' }, true);
+        await e.c.emit('translateJoin', { lang: 'en' }, true);
 
         const chunks = pcmChunks();
         for (const ch of chunks) {
@@ -292,7 +296,9 @@ async function pair() {
         const findHeard = () => a.c.events.find((e) => e.name === 'translateText' && e.data?.kind === 'heard');
         for (let i = 0; i < 60 && !findHeard(); i++) await delay(200);
         const heardBySpeaker = findHeard();
-        const speakerGotVoice = a.c.events.some((e) => e.name === 'translateVoice');
+        await delay(2500); // вторая сессия закрыла бы ту же фразу чуть позже
+        const heardTexts = a.c.events.filter((x) => x.name === 'translateText' && x.data?.kind === 'heard').map((x) => x.data.text);
+        const speakerGotVoice = a.c.events.some((x) => x.name === 'translateVoice');
 
         clearInterval(keepAlive);
         check('pair', {
@@ -300,12 +306,14 @@ async function pair() {
             слушательПолучилТекст: !!text,
             слушательПолучилГолос: !!voice,
             говорящемуВернулиУслышанное: !!heardBySpeaker,
+            услышанноеБезПовторов: new Set(heardTexts).size === heardTexts.length,
             говорящемуНеШлютГолос: !speakerGotVoice,
         });
         if (text) console.log(`    слушателю: ${text.kind} «${String(text.text).slice(0, 60)}»`);
         if (heardBySpeaker) console.log(`    говорящему: услышано «${String(heardBySpeaker.data.text).slice(0, 60)}»`);
         a.c.close();
         b.c.close();
+        e.c.close();
     } finally {
         await stopServer(server);
     }

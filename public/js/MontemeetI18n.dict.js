@@ -14,6 +14,51 @@
 
 window.MontemeetDict = {
     MSG: {
+        // ---- панель перевода (MontemeetTranslate.js); названия языков она ставит сама ----
+        'Перевод': { uk: 'Переклад', en: 'Translation' },
+        'Перевод: включить или выключить': { uk: 'Переклад: увімкнути або вимкнути', en: 'Translation: on or off' },
+        'Перевод голосом': { uk: 'Переклад голосом', en: 'Voice translation' },
+        'Педагог': { uk: 'Педагог', en: 'Teacher' },
+        'Студент': { uk: 'Студент', en: 'Student' },
+        'Язык педагога': { uk: 'Мова педагога', en: "Teacher's language" },
+        'Язык студента': { uk: 'Мова студента', en: "Student's language" },
+        'Поменять языки местами': { uk: 'Поміняти мови місцями', en: 'Swap languages' },
+        'Голос перевода': { uk: 'Голос перекладу', en: 'Translation voice' },
+        'Голос говорящего (звучит естественнее, но задерживает перевод)': {
+            uk: 'Голос мовця (звучить природніше, але затримує переклад)',
+            en: "Speaker's voice (sounds more natural but delays the translation)",
+        },
+        'Ваш голос — записан заранее, перевод не задерживает': {
+            uk: 'Ваш голос — записаний заздалегідь, переклад не затримує',
+            en: 'Your voice, recorded in advance: no delay',
+        },
+        'Женский голос': { uk: 'Жіночий голос', en: 'Female voice' },
+        'Мужской голос': { uk: 'Чоловічий голос', en: 'Male voice' },
+        'Кому': { uk: 'Кому', en: 'For' },
+        'Кому переводить': { uk: 'Кому перекладати', en: 'Who gets the translation' },
+        'всем': { uk: 'усім', en: 'everyone' },
+        'выбранным': { uk: 'вибраним', en: 'selected' },
+        'Участники и языки': { uk: 'Учасники й мови', en: 'Participants and languages' },
+        'Перевод не включён педагогом': { uk: 'Педагог не ввімкнув переклад', en: 'The teacher has not turned on translation' },
+        'Включить перевод': { uk: 'Увімкнути переклад', en: 'Turn on translation' },
+        'Субтитры': { uk: 'Субтитри', en: 'Subtitles' },
+        'Мои слова': { uk: 'Мої слова', en: 'My words' },
+        'Как вашу речь расслышал переводчик — видно, верно ли вас поняли': {
+            uk: 'Як вашу мову розчув перекладач — видно, чи правильно вас зрозуміли',
+            en: 'How the translator heard you, so you can see you were understood',
+        },
+        'Вы': { uk: 'Ви', en: 'You' },
+        'Громкость перевода': { uk: 'Гучність перекладу', en: 'Translation volume' },
+        'включаю…': { uk: 'вмикаю…', en: 'turning on…' },
+        'перевод идёт': { uk: 'переклад іде', en: 'translating' },
+        'перевод выключен': { uk: 'переклад вимкнено', en: 'translation is off' },
+        'перевод включил ведущий': { uk: 'переклад увімкнув ведучий', en: 'the host turned translation on' },
+        'перевод выключил ведущий': { uk: 'переклад вимкнув ведучий', en: 'the host turned translation off' },
+        'израсходован предел на урок': { uk: 'вичерпано ліміт на урок', en: 'the lesson limit is used up' },
+        'жду собеседника с другим языком': {
+            uk: 'чекаю на співрозмовника з іншою мовою',
+            en: 'waiting for someone who speaks another language',
+        },
         // ---- сколько людей на встрече: экран выбора камеры (MontemeetRoomPeek.js) ----
         'На встрече пока никого': { uk: 'На зустрічі ще нікого', en: 'Nobody here yet' },
         'На встрече': { uk: 'На зустрічі', en: 'In the meeting' },
@@ -574,6 +619,12 @@ window.MontemeetDict = {
     },
 
     RULES: [
+        // ---- панель перевода: строки с переменной частью ----
+        { re: /^перевод ведёт (.+)$/, uk: 'переклад веде $1', en: '$1 is leading the translation' },
+        { re: /^не вышло: (.+)$/, uk: 'не вдалося: $1', en: 'failed: $1' },
+        { re: /^перевод не включился: (.+)$/, uk: 'переклад не ввімкнувся: $1', en: 'translation did not start: $1' },
+        { re: /^перевод идёт · участников: (\d+)$/, uk: 'переклад іде · учасників: $1', en: 'translating · participants: $1' },
+        { re: /^перевод идёт · собеседников: (\d+)$/, uk: 'переклад іде · співрозмовників: $1', en: 'translating · listeners: $1' },
         // уведомление о записи приходит с именем впереди: «Имя Started conference recording»
         {
             re: /^(.+) Started conference recording$/,

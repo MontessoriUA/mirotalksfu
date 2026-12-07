@@ -668,6 +668,12 @@ function stateOf(roomId) {
             // педагога, сам присылает translateJoin с ним же — по этому и
             // отличаем «принял назначенное» от «выбрал своё».
             assigned: new Map(), // имя -> язык
+            // Голос перевода студента — тот, что педагог выбрал ему раньше и
+            // что запомнило его устройство (Иван, 07.12: «студент позже будет
+            // снова входить на урок с этого же устройства — подставлять ему
+            // выбранный голос»). Браузер студента сообщает его сам
+            // (translateMyVoice). Нет записи — общий голос студентов.
+            voiceOf: new Map(), // имя -> 'female' | 'male'
             // Кому переводить: всем студентам или выбранным (решение Ивана
             // 01.12). «Выбранным» — только тем, кому педагог поставил язык в
             // списке участников. На концерте умолчание «выбранным»: язык нужен
@@ -689,6 +695,17 @@ function leadOther(st, socketId) {
 // его на уроке — задержка на каждой фразе. Панели его уже не показывают, а
 // сервер не принимает — на случай старого клиента.
 const VOICE_CHOICES = { teacher: ['clone', 'female', 'male'], student: ['female', 'male'] };
+
+// Голос, которым переводится речь студента: запомненный его устройством, иначе общий.
+function studentVoiceOf(st, name) {
+    return st.voiceOf.get(name) || st.voices.student;
+}
+// Что показать педагогу в панели как голос студента: если у всех студентов
+// один голос — его; разные или студентов нет — общий.
+function shownStudentVoice(st, names) {
+    const set = new Set(names.map((n) => studentVoiceOf(st, n)));
+    return set.size === 1 ? [...set][0] : st.voices.student;
+}
 
 // Голос педагога-говорящего: его комната — по почте входа, нет почты — комната,
 // где идёт урок (как раньше). Записанный голос годится, только если он под ту
@@ -732,18 +749,20 @@ function studentLangOf(st, name, others) {
 // Шлём всем ведущим комнаты: метки в списке у второго педагога тоже нужны, пусть
 // и только для показа.
 function choicesFor(st, room) {
+    const students = room.filter((p) => !p.presenter);
     return {
         mode: st.mode,
         studentLang: st.studentLang,
         on: !!st.lead && st.peers.has(st.lead),
-        people: room
-            .filter((p) => !p.presenter)
-            .map((p) => ({
-                id: p.id,
-                name: p.name,
-                lang: st.peers.get(p.id)?.lang ?? studentLangOf(st, p.name, st.studentLang) ?? '',
-                own: st.own.has(p.name),
-            })),
+        // голос студентов для значков панели (07.12)
+        studentVoice: shownStudentVoice(st, students.map((p) => p.name)),
+        people: students.map((p) => ({
+            id: p.id,
+            name: p.name,
+            lang: st.peers.get(p.id)?.lang ?? studentLangOf(st, p.name, st.studentLang) ?? '',
+            own: st.own.has(p.name),
+            voice: studentVoiceOf(st, p.name),
+        })),
     };
 }
 function broadcastChoices(io, roomId, room) {
@@ -769,7 +788,10 @@ function broadcastState(io, roomId) {
             on: true,
             lang: st.peers.get(id).lang,
             peers,
-            voices: { ...st.voices },
+            voices: {
+                teacher: st.voices.teacher,
+                student: shownStudentVoice(st, peers.filter((p) => !p.presenter).map((p) => p.name)),
+            },
             spentSec: Math.round(st.sec),
             presenter: !!st.peers.get(id).presenter,
             // кто ведёт перевод и что он выбрал — панель второго педагога
@@ -909,7 +931,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     room: roomId,
                     from: peerName,
                     'на язык': target,
-                    голос: withVoice ? (isPresenter?.() ? teacherVoice.voice : st.voices.student) : 'нет, только текст',
+                    голос: withVoice ? (isPresenter?.() ? teacherVoice.voice : studentVoiceOf(st, peerName)) : 'нет, только текст',
                     словари: setsFor(
                         montemeetProfiles.forRoom(roomId)?.name || null,
                         montemeetProfiles.subjectsOf(roomId),
@@ -934,7 +956,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     // готовый голос берём только для речи педагога: он его и
                     // записывал
                     readyVoice: isPresenter?.() ? teacherVoice.ready : null,
-                    voice: isPresenter?.() ? teacherVoice.voice : st.voices.student,
+                    voice: isPresenter?.() ? teacherVoice.voice : studentVoiceOf(st, peerName),
                     textOnly: !withVoice,
                     log,
                     onText: (kind, text) => {
@@ -944,8 +966,16 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                             }
                         }
                         // говорящему возвращаем только «что услышали»: по нему
-                        // видно, правильно ли его разобрали
-                        if (kind === 'heard') io.to(socket.id).emit('translateText', { from: peerName, kind, text });
+                        // видно, правильно ли его разобрали. Сессий у его речи
+                        // столько, сколько языков у слушателей, и каждая шлёт
+                        // своё «услышали» — говорящему хватит одного: от первой
+                        // его сессии (07.12, свои субтитры в панели).
+                        if (kind === 'heard') {
+                            const first = [...st.sessions.keys()].find((k) => k.startsWith(`${socket.id}->`));
+                            if (!first || first === sessionKey) {
+                                io.to(socket.id).emit('translateText', { from: peerName, kind, text });
+                            }
+                        }
                     },
                     // начало речи — тем, кому этот перевод придёт голосом
                     onSpeech: withVoice
@@ -1019,8 +1049,39 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
             session.stop();
             st.sessions.delete(key);
         }
+        // Голос студентов педагог выбрал сам — он и становится голосом
+        // каждого, кто сейчас в комнате, и его устройство запоминает выбор до
+        // следующего урока (translateMyVoice).
+        if (which === 'student') {
+            for (const p of (peersInRoom?.() || []).filter((x) => !x.presenter)) {
+                st.voiceOf.set(p.name, want);
+                io.to(p.id).emit('translateMyVoice', { voice: want });
+            }
+            broadcastChoices(io, roomId, peersInRoom?.() || []);
+        }
         log?.info('[Translate] ведущий сменил голос перевода', { room: roomId, side: which, voice: want });
         cb?.({ ok: true, side: which, voice: want });
+    });
+
+    // Студент вошёл, и его устройство помнит голос, который педагог выбрал
+    // ему раньше (07.12). Ведущим — не нужно: свой голос педагог выбирает сам.
+    socket.on('translateMyVoice', ({ voice } = {}, cb) => {
+        const want = String(voice || '').trim();
+        if (isPresenter?.()) return cb?.({ error: 'только студент' });
+        if (!VOICE_CHOICES.student.includes(want)) return cb?.({ error: 'нет такого голоса' });
+        const st = stateOf(roomId);
+        if (studentVoiceOf(st, peerName) !== want) {
+            // его сессии переоткроются уже с этим голосом
+            for (const [key, session] of st.sessions) {
+                if (!key.startsWith(`${socket.id}->`)) continue;
+                session.stop();
+                st.sessions.delete(key);
+            }
+        }
+        st.voiceOf.set(peerName, want);
+        log?.info('[Translate] голос студента с его устройства', { room: roomId, peer: peerName, voice: want });
+        broadcastChoices(io, roomId, peersInRoom?.() || []);
+        cb?.({ ok: true, voice: want });
     });
 
     socket.on('translateForAll', ({ on = true, me = '', others = '', voice = '', langs: wanted = {} } = {}, cb) => {
