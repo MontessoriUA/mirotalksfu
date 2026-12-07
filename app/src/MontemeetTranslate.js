@@ -964,6 +964,10 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                 const v = voiceFor(email?.(), roomId);
                 return v.ready ? 'clone' : v.gender;
             })(),
+            // Звук переводчику можно слать двоичным, а не base64 (07.12): на
+            // четверть меньше трафика. Клиент шлёт двоичный, только если сервер
+            // это сказал — старому серверу двоичный не понять.
+            bin: true,
         });
     } catch (e) {
         /* сокет уже ушёл — ничего страшного */
@@ -1035,10 +1039,43 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
         }
     };
 
-    socket.on('translateAudio', ({ audio } = {}) => {
+    // Насколько ровно доходит микрофон говорящего (урок Виктории Шевченко 07.12:
+    // у студента голос перевода то появлялся, то пропадал на полуслоге; педагог
+    // при этом показывала экран). Звук переводчику идёт не через WebRTC, а
+    // отдельным TCP-каналом, и забитый картинкой канал отдаёт его рывками.
+    // Клиент ставит время снятия (t); задержка куска минус наименьшая за окно —
+    // насколько он опоздал. Раз в 30 с — в журнал, если опаздывало заметно.
+    const flow = { at: Date.now(), delays: [] };
+    const noteFlow = () => {
+        const d = flow.delays;
+        flow.delays = [];
+        flow.at = Date.now();
+        if (d.length < 50) return;
+        const min = Math.min(...d);
+        const late = d.map((x) => x - min).sort((a, b) => a - b);
+        const p95 = late[Math.floor(late.length * 0.95)];
+        const max = late[late.length - 1];
+        if (p95 < 250 && max < 600) return;
+        log?.warn('[Translate] микрофон говорящего доходит рывками', {
+            room: roomId,
+            peer: peerName,
+            кусков: d.length,
+            'опоздание 95%, мс': p95,
+            'опоздание макс, мс': max,
+        });
+    };
+
+    socket.on('translateAudio', ({ audio: raw, t } = {}) => {
+        if (!raw) return;
+        // двоичный (новый веб) или base64 (приложение, старый веб)
+        const audio = typeof raw === 'string' ? raw : Buffer.isBuffer(raw) || raw instanceof ArrayBuffer ? Buffer.from(raw).toString('base64') : null;
         if (!audio) return;
         const st = stateOf(roomId);
         if (!st.peers.has(socket.id)) return;
+        if (typeof t === 'number' && Number.isFinite(t)) {
+            flow.delays.push(Date.now() - t);
+            if (Date.now() - flow.at >= 30000) noteFlow();
+        }
         if (tone.chunk(dbOfPcm(audio)) || (tone.music && Date.now() - tone.toldAt > 5000)) {
             if (tone.music !== tone.lastLogged) {
                 tone.lastLogged = tone.music;

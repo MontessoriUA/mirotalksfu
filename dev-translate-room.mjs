@@ -170,6 +170,7 @@ async function startServer(extra) {
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));
+    child.logText = () => out.replace(/\x1b\[[0-9;]*m/g, ''); // журнал сервера — для сценариев, что смотрят в него
     const started = Date.now();
     while (Date.now() - started < 30000) {
         try {
@@ -756,6 +757,114 @@ async function tone() {
     }
 }
 
+// Как ровно доходит голос перевода до слушателя (урок Виктории Шевченко 07.12: «голос то появлялся, то
+// внезапно на полуслоге пропадал»). Педагог говорит монолог 42 с в реальном времени; слушатель ловит куски
+// голоса и проигрывает их, как браузер: встык, при пустой очереди — с запасом. Считаем провалы внутри фразы.
+async function voiceFlow() {
+    if (!live.TRANSLATE_KEY && !EXTERNAL) {
+        check('voice-flow', { ключЕсть: false });
+        return;
+    }
+    const server = await startServer(live);
+    try {
+        const t = await join(ROOM, PRESENTER);
+        const s = await join(ROOM, 'TrEn');
+        await t.c.emit('translateJoin', { lang: 'ru' }, true);
+        await s.c.emit('translateJoin', { lang: 'en' }, true);
+        const silence = Buffer.alloc(3200).toString('base64');
+        for (const ch of pcmChunks('mono-ru')) {
+            t.c.emit('translateAudio', { audio: ch });
+            await delay(100);
+        }
+        for (let i = 0; i < 80; i++) {
+            t.c.emit('translateAudio', { audio: silence });
+            await delay(100);
+        }
+        const voice = s.c.events
+            .filter((e) => e.name === 'translateVoice' && e.data?.audio)
+            .map((e) => [e.at, Buffer.from(e.data.audio, 'base64').length / 2 / 24000]);
+        const out = {};
+        for (const J of [0.12, 0.3, 0.6]) {
+            let playAt = 0;
+            let holes = 0;
+            let holeS = 0;
+            let lastAt = 0;
+            const first = voice[0]?.[0] || 0;
+            for (const [at, d] of voice) {
+                const now = (at - first) / 1000;
+                if (playAt < now + 0.05) {
+                    // провал внутри речи: предыдущий кусок пришёл недавно (не пауза между фразами)
+                    if (playAt > 0 && now - lastAt < 1.5) {
+                        holes++;
+                        holeS += now + J - playAt;
+                    }
+                    playAt = now + J;
+                }
+                playAt += d;
+                lastAt = now;
+            }
+            out[`запас${J}`] = `${holes} провалов, ${holeS.toFixed(1)} с`;
+        }
+        // На чём обрывается пачка перед паузой: громкость последних 40 мс куска и первых 40 мс следующего.
+        // Громко — голос пропадает посреди слога.
+        const raw = s.c.events.filter((e) => e.name === 'translateVoice' && e.data?.audio).map((e) => Buffer.from(e.data.audio, 'base64'));
+        const dbOf = (buf, fromEnd) => {
+            const n = Math.min(960, buf.length >> 1);
+            const start = fromEnd ? (buf.length >> 1) - n : 0;
+            let sum = 0;
+            for (let i = 0; i < n; i++) {
+                const v = buf.readInt16LE((start + i) * 2) / 32768;
+                sum += v * v;
+            }
+            return Math.round(10 * Math.log10(sum / Math.max(1, n) + 1e-12));
+        };
+        const cuts = [];
+        for (let i = 0; i + 1 < voice.length; i++) {
+            const gap = voice[i + 1][0] - voice[i][0];
+            if (gap > 400) cuts.push(`${gap}мс: конец ${dbOf(raw[i], true)} дБ, начало ${dbOf(raw[i + 1], false)} дБ`);
+        }
+        console.log('    паузы в голосе:\n      ' + cuts.join('\n      '));
+        const gaps = voice.slice(1).map((v, i) => v[0] - voice[i][0]).sort((a, b) => a - b);
+        const voiceS = voice.reduce((a, v) => a + v[1], 0);
+        check('voice-flow', { голосПришёл: voiceS > 20 });
+        console.log(
+            `    голоса ${voiceS.toFixed(1)} с, кусков ${voice.length}; между кусками мс: медиана ${gaps[gaps.length >> 1]}, ` +
+                `95% ${gaps[Math.floor(gaps.length * 0.95)]}, макс ${gaps[gaps.length - 1]}; ${JSON.stringify(out)}`
+        );
+        t.c.close();
+        s.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
+// Микрофон говорящего доходит рывками (07.12): сервер пишет об этом в журнал. Один участник, слушателей
+// нет — сессия поставщика не открывается, денег не стоит. Куски с временем снятия; каждые 3 с — задержка 0,9 с.
+async function flowJitter() {
+    const server = await startServer({ ...live, TRANSLATE_KEY: live.TRANSLATE_KEY || 'stand' });
+    try {
+        const t = await join(ROOM, PRESENTER);
+        await t.c.emit('translateJoin', { lang: 'ru' }, true);
+        const silence = Buffer.alloc(3200).toString('base64');
+        const held = [];
+        for (let i = 0; i < 330; i++) {
+            const piece = { audio: silence, t: Date.now() };
+            if (i % 30 >= 21) held.push(piece); // 0,9 с копим — как забитый канал
+            else {
+                for (const h of held.splice(0)) t.c.emit('translateAudio', h);
+                t.c.emit('translateAudio', piece);
+            }
+            await delay(100);
+        }
+        await delay(500);
+        const warned = /микрофон говорящего доходит рывками/.test(server?.logText?.() || '');
+        check('flow-jitter', { вЖурнале: warned });
+        t.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
 async function sameLang() {
     const server = await startServer(live);
     try {
@@ -812,6 +921,8 @@ const all = {
     'reset-on-empty': resetOnEmpty,
     'speech-signal': speechSignal,
     tone,
+    'voice-flow': voiceFlow,
+    'flow-jitter': flowJitter,
 };
 const only = process.argv[2];
 if (only && !all[only]) {

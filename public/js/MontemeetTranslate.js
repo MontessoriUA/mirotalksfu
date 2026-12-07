@@ -50,6 +50,14 @@ const MontemeetTranslate = (() => {
     const DUCK_UP_MS = 1500; // вверх — ещё мягче
     const DUCK_TICK_MS = 40;
     const JITTER_S = 0.12; // запас перед началом воспроизведения — против заикания
+    // Запас подвижный (07.12, урок Виктории: «голос то появлялся, то внезапно на
+    // полуслоге пропадал»). Очередь опустела, а последний кусок кончился на
+    // звуке, — значит, слово оборвалось на полуслоге: следующий кусок пришёл
+    // позже, чем доиграл предыдущий. Тогда запас растёт на 0,25 с (до 1 с), а
+    // на ровной речи — после длинной паузы — понемногу возвращается.
+    const JITTER_STEP_S = 0.25;
+    const JITTER_MAX_S = 1.0;
+    const CUT_DB = -35; // конец куска громче — оборвался на звуке
     const SEND_TAIL_MS = 600; // сколько ещё не слать свой звук после перевода
     const SEND_TAIL_LOOP_MS = 200; // с петлёй эхоподавитель помогает — хвост короче
     const LOOP_WAIT_MS = 2500; // сколько ждать дорожку петли, прежде чем играть напрямую
@@ -71,7 +79,13 @@ const MontemeetTranslate = (() => {
     let loopEl = null; // <audio>, в котором перевод приходит «удалённой» дорожкой
     let loopPc = null;
     let playAt = 0;
+    let jitterS = 0.12; // текущий запас, см. JITTER_S ниже
+    let jitterMaxS = 0;
+    let underruns = 0; // провалов посреди слова за включение
+    let lastChunkAt = 0;
+    let lastTailDb = -120;
     const queued = []; // запланированные куски — чтобы было что гасить
+    let serverBin = false; // сервер принимает звук двоичным
     let duckTimer = null;
     // По каждому говорящему (id сокета): играет ли он (music), говорит ли на
     // моём языке (mine), до какого момента звучит его перевод (playUntil) и
@@ -567,6 +581,7 @@ const MontemeetTranslate = (() => {
             }
             // очередь пуста — паузе не с чем стыковаться
             if (playAt < playCtx.currentTime + 0.05) quietTail = 0;
+            const nowMs = Date.now();
             const pcm = squeezeGaps(f32, playAt - playCtx.currentTime > SQUEEZE_LAG_S);
             if (!pcm.length) return; // кусок был целиком лишней тишиной
             const buf = playCtx.createBuffer(1, pcm.length, OUT_RATE);
@@ -589,8 +604,22 @@ const MontemeetTranslate = (() => {
             // это слышалось как «сначала конец фразы, потом поверх начало».
             // Если очередь действительно убежала, её надо не сдвигать, а гасить.
             const now = playCtx.currentTime;
-            if (playAt < now + 0.05) playAt = now + JITTER_S;
-            else if (playAt > now + MAX_QUEUE_S) {
+            if (playAt < now + 0.05) {
+                // Провал посреди слова: очередь опустела, а последний кусок кончился
+                // на звуке — растим запас. Голос приходит пачками быстрее
+                // реального времени, и к обрыву в очереди бывает и полторы
+                // секунды, — поэтому судим по звуку в конце куска, а не по тому,
+                // как давно он пришёл. Фраза же кончается тишиной: после неё
+                // запас понемногу отдаём обратно.
+                if (lastChunkAt && nowMs - lastChunkAt < 5000 && lastTailDb > CUT_DB) {
+                    jitterS = Math.min(JITTER_MAX_S, jitterS + JITTER_STEP_S);
+                    underruns++;
+                } else if (!lastChunkAt || lastTailDb <= CUT_DB) {
+                    jitterS = Math.max(JITTER_S, jitterS - 0.1);
+                }
+                jitterMaxS = Math.max(jitterMaxS, jitterS);
+                playAt = now + jitterS;
+            } else if (playAt > now + MAX_QUEUE_S) {
                 for (const old of queued.splice(0, queued.length)) {
                     try {
                         old.stop();
@@ -609,6 +638,14 @@ const MontemeetTranslate = (() => {
                 log('перевод отстал больше ' + MAX_QUEUE_S + ' с — остаток отброшен');
             }
             src.start(playAt);
+            lastChunkAt = nowMs;
+            // громкость последних 20 мс куска — оборвётся ли он на звуке
+            {
+                const k = Math.min(pcm.length, Math.round(OUT_RATE * 0.02));
+                let e = 0;
+                for (let i = pcm.length - k; i < pcm.length; i++) e += pcm[i] * pcm[i];
+                lastTailDb = 10 * Math.log10(e / Math.max(1, k) + 1e-12);
+            }
             if (meter) try {
                 // Когда этот кусок выйдет из динамика — по часам performance.now,
                 // в которых меряется и микрофон. Задержку петли и вывода точно не
@@ -716,12 +753,21 @@ const MontemeetTranslate = (() => {
                 selfUntil = Date.now() + SELF_HOLD_MS;
                 duckNow();
             }
-            let s = '';
-            const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-            for (let i = 0; i < bytes.length; i += 0x8000) {
-                s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+            // t — когда кусок снят: по нему сервер видит, доходит ли звук рывками.
+            // Двоичным — на четверть меньше трафика, чем base64 (07.12: урок
+            // Виктории, голос перевода рвался, пока она показывала экран); только
+            // если сервер сказал, что умеет (mmTranslateReady bin).
+            if (serverBin) {
+                const ab = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength);
+                socket.emit('translateAudio', { audio: ab, t: Date.now() });
+            } else {
+                let s = '';
+                const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+                for (let i = 0; i < bytes.length; i += 0x8000) {
+                    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+                }
+                socket.emit('translateAudio', { audio: btoa(s), t: Date.now() });
             }
-            socket.emit('translateAudio', { audio: btoa(s) });
         };
         micSrc.connect(tap);
         // выход воркета молчит, но граф должен куда-то идти
@@ -843,6 +889,7 @@ const MontemeetTranslate = (() => {
             }
         });
         socket.on('mmTranslateReady', (d = {}) => {
+            serverBin = !!d.bin;
             if (d.presenter) iAmPresenter = true;
             else tellMyVoice();
             if (Array.isArray(d.langs) && d.langs.length) keepLangs(d.langs);
@@ -941,6 +988,10 @@ const MontemeetTranslate = (() => {
         meter = new LeakMeter();
         gateTrusted = false;
         gatedMs = passedMs = 0;
+        underruns = 0;
+        jitterMaxS = 0;
+        jitterS = JITTER_S;
+        lastChunkAt = 0;
         clearInterval(gateTimer);
         gateTimer = setInterval(gateStep, 1000);
         log('включён, язык:', lang);
@@ -955,7 +1006,7 @@ const MontemeetTranslate = (() => {
         if (squeezedS > 0) log('за включение ужато пауз: ' + squeezedS.toFixed(1) + ' с');
         clearInterval(gateTimer);
         gateTimer = null;
-        if (gatedMs > 0) {
+        if (gatedMs > 0 || underruns > 0) {
             // Сводка за включение — та же мера, что у моба («под воротами 72 с из
             // 383»): сколько своего звука пришлось на время перевода и сколько
             // из него всё-таки дошло до переводчика.
@@ -965,6 +1016,9 @@ const MontemeetTranslate = (() => {
                 passedS: Math.round(passedMs / 100) / 10,
                 squeezedS: Math.round(squeezedS * 10) / 10,
                 trusted: gateTrusted ? 1 : 0,
+                // провалы голоса перевода посреди слова и до какого запаса дошли
+                under: underruns,
+                jitterS: Math.round(jitterMaxS * 100) / 100,
             };
             log('ворота за включение', sum);
             try {
