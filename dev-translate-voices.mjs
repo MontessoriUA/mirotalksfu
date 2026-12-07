@@ -5,11 +5,12 @@
 //   clone   — записанный голос есть: выбран он;
 //   student — педагог выбрал студенту мужской голос: устройство студента запомнило, студент вошёл снова —
 //             сервер взял голос с его устройства, и панель педагога его показывает;
+//   each    — голос каждому студенту в списке участников: у Б мужской, у А остался женский; устройство Б запомнило;
 //   mine    — «что услышал переводчик» — своей полоской над субтитрами собеседника, субтитры не сдвигаются;
 //   labels  — подписи панели на языке интерфейса (uk, en), названия языков — тоже.
 // Снимки — в OUT.
 //
-// Запуск: OUT=/папка node dev-translate-voices.mjs [gender|clone|student|mine|labels]
+// Запуск: OUT=/папка node dev-translate-voices.mjs [gender|clone|student|each|mine|labels]
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -149,6 +150,39 @@ try {
             results.журнал;
         await t.page.screenshot({ path: path.join(OUT, 'voices-student.png') });
         await again.page.close();
+    } else if (mode === 'each') {
+        server = await startServer({});
+        const t = await open('Teacher');
+        const a = await open('PupilA');
+        const b = await open('PupilB');
+        await t.page.evaluate(() => document.getElementById('participantsButton')?.click());
+        await delay(1500);
+        const chips = () =>
+            t.page.evaluate(() =>
+                Object.fromEntries(
+                    [...document.querySelectorAll('#participantsList > li')]
+                        .filter((li) => li.querySelector('.mmTrVoiceChip'))
+                        .map((li) => [li.innerText.split('\n')[0].trim(), li.querySelector('.mmTrVoiceChip').dataset.v])
+                )
+            );
+        results.доВыбора = await chips();
+        await t.page.evaluate(() => {
+            const li = [...document.querySelectorAll('#participantsList > li')].find((x) => /PupilB/.test(x.innerText));
+            li.querySelector('.mmTrVoiceChip').click();
+        });
+        await delay(1500);
+        results.послеВыбора = await chips();
+        results.устройствоБ = await b.page.evaluate(() => localStorage.getItem('mmTranslateMyVoice'));
+        results.устройствоА = await a.page.evaluate(() => localStorage.getItem('mmTranslateMyVoice'));
+        results.журнал = /голос студенту[\s\S]{0,200}PupilB[\s\S]{0,100}male/.test(server.log());
+        await t.page.screenshot({ path: path.join(OUT, 'voices-each.png') });
+        const vals = (o) => Object.entries(o).map(([k, v]) => (/PupilB/.test(k) ? 'B' : 'A') + ':' + v).sort().join(' ');
+        results.верно =
+            vals(results.доВыбора) === 'A:female B:female' &&
+            vals(results.послеВыбора) === 'A:female B:male' &&
+            results.устройствоБ === 'male' &&
+            results.устройствоА === null &&
+            results.журнал;
     } else if (mode === 'mine') {
         server = await startServer({});
         const { page } = await open('Teacher');

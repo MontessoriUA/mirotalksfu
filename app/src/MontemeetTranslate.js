@@ -1231,6 +1231,33 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
         cb?.({ ok: true, id: who.id, lang: want });
     });
 
+    // Голос одному студенту — из списка участников (Иван, 07.12: «голос для
+    // каждого участника — нужная функция»). Как и общий выбор, его запоминает
+    // устройство студента (translateMyVoice) — на следующем уроке тот же голос.
+    socket.on('translateVoiceFor', ({ id, voice } = {}, cb) => {
+        if (!isPresenter?.()) return cb?.({ error: 'только ведущий' });
+        const st = stateOf(roomId);
+        if (leadOther(st, socket.id)) return cb?.({ error: `перевод ведёт ${st.leadName}`, leadName: st.leadName });
+        const room = peersInRoom?.() || [];
+        const who = room.find((p) => p.id === id);
+        if (!who || who.presenter) return cb?.({ error: 'нет такого студента' });
+        const want = String(voice || '').trim();
+        if (!VOICE_CHOICES.student.includes(want)) return cb?.({ error: 'нет такого голоса' });
+        if (studentVoiceOf(st, who.name) !== want) {
+            // его речь пойдёт уже этим голосом: сессии переоткроются
+            for (const [key, session] of st.sessions) {
+                if (!key.startsWith(`${who.id}->`)) continue;
+                session.stop();
+                st.sessions.delete(key);
+            }
+        }
+        st.voiceOf.set(who.name, want);
+        io.to(who.id).emit('translateMyVoice', { voice: want });
+        log?.info('[Translate] голос студенту', { room: roomId, кому: who.name, голос: want });
+        broadcastChoices(io, roomId, room);
+        cb?.({ ok: true, id: who.id, voice: want });
+    });
+
     const leave = () => {
         const st = roomsState.get(roomId);
         if (!st || !st.peers.has(socket.id)) return;

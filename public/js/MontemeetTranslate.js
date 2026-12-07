@@ -1287,6 +1287,12 @@ const MontemeetTranslate = (() => {
     font-size: 16px; /* меньше 16 — iOS приближает страницу при выборе */
 }
 .mmTrChip select:disabled { cursor: default; }
+/* Голос студента рядом с меткой языка: касание — женский ⇄ мужской (07.12) */
+.mmTrVoiceChip {
+    flex: none; width: 26px; height: 24px; margin-left: 4px; padding: 0; border: 0; border-radius: 12px;
+    background: rgba(255,255,255,.14); font-size: 14px; line-height: 24px; cursor: pointer; vertical-align: middle;
+}
+.mmTrVoiceChip:disabled { cursor: default; opacity: .6; }
 #mmTrPanel input[type="range"] { width: 120px; accent-color: #2f6df6; }
 .mmTrSwitch { position: relative; width: 46px; height: 27px; flex: none; }
 .mmTrSwitch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
@@ -1803,8 +1809,10 @@ const MontemeetTranslate = (() => {
             for (const li of list.querySelectorAll(':scope > li')) {
                 const p = byId.get(li.id);
                 let chip = li.querySelector('.mmTrChip');
+                let voiceChip = li.querySelector('.mmTrVoiceChip');
                 if (!p) {
                     chip?.remove();
+                    voiceChip?.remove();
                     continue;
                 }
                 // Пока перевод не включали, «всем» — это язык студента из панели
@@ -1847,7 +1855,37 @@ const MontemeetTranslate = (() => {
                 // места хватает (Иван, 05.12; коды вроде «EN» путают — 01.12)
                 chip.querySelector('.mmTrChipText').textContent = lang ? labelOf(lang) : chipText('none');
                 chip.title = chipText('title');
+
+                // Голос, которым переводится речь этого студента (Иван, 07.12):
+                // свой у каждого, запоминается его устройством до следующего урока.
+                if (!voiceChip) {
+                    voiceChip = document.createElement('button');
+                    voiceChip.type = 'button';
+                    voiceChip.className = 'mmTrVoiceChip';
+                    voiceChip.addEventListener('click', (e) => {
+                        e.stopPropagation(); // строка участника открывает личный чат
+                        if (secondTeacher()) return;
+                        const want = voiceChip.dataset.v === 'male' ? 'female' : 'male';
+                        showVoiceChip(voiceChip, want);
+                        socket?.emit('translateVoiceFor', { id: voiceChip.dataset.id, voice: want }, (r) => {
+                            if (r && r.error) {
+                                note.textContent = 'не вышло: ' + r.error;
+                                paintChips();
+                            }
+                        });
+                    });
+                    chip.after(voiceChip);
+                }
+                voiceChip.dataset.id = p.id;
+                voiceChip.disabled = readOnly;
+                showVoiceChip(voiceChip, p.voice === 'male' ? 'male' : 'female');
             }
+        }
+        function showVoiceChip(el, v) {
+            el.dataset.v = v;
+            el.textContent = ICON[v];
+            el.title = TITLE[v];
+            el.setAttribute('aria-label', TITLE[v]);
         }
         ui.paintChoices = () => {
             for (const b of whomRow.querySelectorAll('button')) {
