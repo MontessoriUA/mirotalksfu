@@ -2344,10 +2344,48 @@ const MontemeetTranslate = (() => {
         if (ui) ui.btn.dataset.voice = active ? '1' : '0';
     }
 
+    // Полная уборка при выходе из урока (07.12): stop() работает, только пока
+    // перевод включён, а петля воспроизведения и звуковые контексты живут и
+    // после выключения. Выход из урока — закрыть всё.
+    function teardown() {
+        try {
+            stop();
+        } catch {
+            /* уже выключен */
+        }
+        for (const src of queued.splice(0, queued.length)) {
+            try {
+                src.stop();
+            } catch {
+                /* уже доиграл */
+            }
+        }
+        try {
+            loopPc?.pc1.close();
+            loopPc?.pc2.close();
+            loopEl?.remove();
+        } catch {
+            /* уже закрыто */
+        }
+        loopPc = null;
+        loopEl = null;
+        outputReady = null;
+        playDest = null;
+        playGain = null;
+        stopTap();
+        try {
+            if (playCtx && playCtx.state !== 'closed') playCtx.close();
+        } catch {
+            /* уже закрыт */
+        }
+        playCtx = null;
+    }
+
     return {
         init,
         start,
         stop,
+        teardown,
         mountUi,
         ready: () => !!ui,
         toast: showToast, // наружу — чтобы можно было проверить, не включая перевод

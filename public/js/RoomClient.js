@@ -4848,6 +4848,24 @@ class RoomClient {
     // Montemeet: снять поток со всех играющих элементов — звук обрывается
     // тишиной, а не повторами последнего куска.
     montemeetSilenceAll() {
+        // Что звучало в момент выхода — в журнал, пока соединение живо: по этому
+        // и будем искать «зависший звук с дребезгом» (Иван, 24.11 и 07.12).
+        if (!this.montemeetLeaveLogged) {
+            this.montemeetLeaveLogged = true;
+            try {
+                const st = window.MontemeetAudio?.states?.() || [];
+                const els = [...document.querySelectorAll('audio, video')].filter((e) => e.srcObject && !e.paused).length;
+                if (typeof MontemeetDiag !== 'undefined')
+                    MontemeetDiag.report('leave-audio', {
+                        contexts: st.length,
+                        running: st.filter((x) => x === 'running').length,
+                        playing: els,
+                        translate: !!window.MontemeetTranslate?.isOn?.(),
+                    });
+            } catch (e) {
+                /* журнал — не главное */
+            }
+        }
         for (const el of document.querySelectorAll('audio, video')) {
             try {
                 el.pause();
@@ -4855,6 +4873,25 @@ class RoomClient {
             } catch (e) {
                 /* элемент уже убран — ничего страшного */
             }
+        }
+        // Montemeet (07.12): глушить одни элементы мало — звуковые контексты
+        // (перевод с его петлёй, индикатор микрофона, выравнивание звука
+        // компьютера) работали до самого ухода со страницы. Закрываем всё, и
+        // свои камеру с микрофоном выключаем сразу, не дожидаясь разбора связи.
+        try {
+            window.MontemeetTranslate?.teardown?.();
+        } catch (e) {
+            /* перевода нет */
+        }
+        try {
+            for (const p of this.producers?.values?.() || []) p.track?.stop?.();
+        } catch (e) {
+            /* уже остановлены */
+        }
+        try {
+            window.MontemeetAudio?.closeAll?.();
+        } catch (e) {
+            /* контекстов нет */
         }
     }
 
