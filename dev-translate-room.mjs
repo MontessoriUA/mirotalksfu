@@ -113,7 +113,7 @@ function open() {
             const ev = s.match(/^42(\[.*)$/s);
             if (ev) {
                 const [name, data] = JSON.parse(ev[1]);
-                events.push({ name, data });
+                events.push({ name, data, at: Date.now() });
                 for (let i = waiters.length - 1; i >= 0; i--) {
                     if (waiters[i].name === name) {
                         waiters[i].res(data);
@@ -594,6 +594,61 @@ async function resetOnEmpty() {
     }
 }
 
+// Знак «началась речь» (07.12): слушатель, которому перевод придёт голосом,
+// узнаёт о начале фразы раньше, чем приходит перевод, — и приглушает оригинал с
+// начала. И голос перевода выровнен по громкости. Ходит к поставщику.
+async function speechSignal() {
+    const server = await startServer(live);
+    try {
+        const t = await join(ROOM, PRESENTER);
+        const s = await join(ROOM, 'TrZh');
+        await t.c.emit('translateJoin', { lang: 'ru' }, true);
+        await s.c.emit('translateJoin', { lang: 'zh' }, true);
+        for (const ch of pcmChunks()) {
+            t.c.emit('translateAudio', { audio: ch });
+            await delay(100);
+        }
+        const quiet = Buffer.alloc(3200).toString('base64');
+        for (let i = 0; i < 30; i++) {
+            t.c.emit('translateAudio', { audio: quiet });
+            await delay(100);
+        }
+        await delay(5000);
+        const first = (name, pred = () => true) => s.c.events.find((e) => e.name === name && pred(e.data));
+        const started = first('translateSpeech', (d) => d.state === 'start');
+        const text = first('translateSpeech', (d) => d.state === 'text');
+        const voice = first('translateVoice');
+        // громкость речи в голосе перевода
+        let sum = 0;
+        let cnt = 0;
+        for (const e of s.c.events.filter((x) => x.name === 'translateVoice')) {
+            const b = Buffer.from(e.data.audio, 'base64');
+            for (let i = 0; i + 2400 <= b.length; i += 2400) {
+                let en = 0;
+                for (let j = i; j < i + 2400; j += 2) en += (b.readInt16LE(j) / 32768) ** 2;
+                en /= 1200;
+                if (en > 10 ** -4.5) {
+                    sum += en;
+                    cnt++;
+                }
+            }
+        }
+        const db = cnt ? 10 * Math.log10(sum / cnt) : -99;
+        check('speech-signal', {
+            началоРечи: !!started,
+            словаРаспознаны: !!text,
+            раньшеПеревода: !!started && !!voice && started.at < voice.at,
+            громкостьРовная: db > -21 && db < -13,
+            говорящемуЗнакаНет: !t.c.events.some((e) => e.name === 'translateSpeech'),
+        });
+        if (started && voice) console.log(`    знак раньше перевода на ${((voice.at - started.at) / 1000).toFixed(1)} с; громкость речи перевода ${db.toFixed(1)} дБFS`);
+        t.c.close();
+        s.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
 async function sameLang() {
     const server = await startServer(live);
     try {
@@ -648,6 +703,7 @@ const all = {
     'for-one': forOne,
     'concert-default': concertDefault,
     'reset-on-empty': resetOnEmpty,
+    'speech-signal': speechSignal,
 };
 const only = process.argv[2];
 if (only && !all[only]) {

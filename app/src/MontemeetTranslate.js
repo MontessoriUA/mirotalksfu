@@ -288,6 +288,61 @@ const SPEECH_RATE = () => {
     return Number.isFinite(v) && v >= 0.5 && v <= 2 ? v : 1.15;
 };
 
+// Выравнивание громкости голоса перевода. Готовый голос педагога у поставщика
+// звучит на 5–10 дБ тише штатных: средняя громкость речи −24…−25 дБFS против
+// −15 у Tina и −20 у Andre (записи зонда 01.12, montemeet-app
+// samples/live-01.12/golos). Иван, 07.12: «голос-дубль заметно тише обычного».
+// Выравниваем здесь, на сервере, — так ровно звучит и в вебе, и в приложении.
+// Своя подстройка у каждой сессии (у неё один голос): громкость речи копим
+// по окнам 50 мс, где звучит речь, и тянем к цели; пики — мягким ограничителем.
+const VOICE_TARGET_DB = -17; // между Tina и Andre
+const VOICE_WIN = 1200; // 50 мс при 24 кГц
+const VOICE_SPEECH_DB = -45; // тише — пауза, в оценку не берём
+const VOICE_GAIN_MIN = 0.5;
+const VOICE_GAIN_MAX = 4; // +12 дБ — больше не тянем: так поднимется и шум
+const VOICE_KNEE = 0.89; // −1 дБFS: выше — мягкое ограничение
+
+function makeLeveler() {
+    const target = Math.pow(10, VOICE_TARGET_DB / 10); // мощность
+    const speechFloor = Math.pow(10, VOICE_SPEECH_DB / 10);
+    let power = null; // накопленная мощность речи
+    let gain = 1;
+    return function level(b64) {
+        const buf = Buffer.from(b64, 'base64');
+        const n = buf.length >> 1;
+        if (!n) return b64;
+        const x = new Float32Array(n);
+        for (let i = 0; i < n; i++) x[i] = buf.readInt16LE(i * 2) / 32768;
+        let sum = 0;
+        let cnt = 0;
+        for (let i = 0; i + VOICE_WIN <= n; i += VOICE_WIN) {
+            let e = 0;
+            for (let j = i; j < i + VOICE_WIN; j++) e += x[j] * x[j];
+            e /= VOICE_WIN;
+            if (e > speechFloor) {
+                sum += e;
+                cnt++;
+            }
+        }
+        if (cnt) {
+            const p = sum / cnt;
+            // первые куски задают уровень сразу — иначе начало прозвучит тихо
+            power = power === null ? p : power * 0.85 + p * 0.15;
+            const want = Math.min(VOICE_GAIN_MAX, Math.max(VOICE_GAIN_MIN, Math.sqrt(target / power)));
+            gain = power === p ? want : gain + (want - gain) * 0.3;
+        }
+        if (Math.abs(gain - 1) < 0.02) return b64;
+        const out = Buffer.alloc(n * 2);
+        for (let i = 0; i < n; i++) {
+            let y = x[i] * gain;
+            const a = Math.abs(y);
+            if (a > VOICE_KNEE) y = Math.sign(y) * (VOICE_KNEE + (1 - VOICE_KNEE) * Math.tanh((a - VOICE_KNEE) / (1 - VOICE_KNEE)));
+            out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(y * 32767))), i * 2);
+        }
+        return out.toString('base64');
+    };
+}
+
 class Session {
     constructor({
         roomId,
@@ -304,6 +359,7 @@ class Session {
         onText,
         onVoice,
         onFail,
+        onSpeech,
     }) {
         this.voice = voice || 'clone';
         // Только текст, без голоса: речь студента студенту (решение Ивана
@@ -322,6 +378,11 @@ class Session {
         this.onText = onText;
         this.onVoice = onVoice;
         this.onFail = onFail;
+        // Поставщик сам замечает начало речи — задолго до перевода. По этому
+        // знаку слушатель приглушает оригинал с начала фразы (Иван, 07.12).
+        this.onSpeech = onSpeech;
+        this.level = makeLeveler();
+        this.heardInTurn = false;
 
         this.ws = null;
         this.ready = false;
@@ -441,7 +502,20 @@ class Session {
                     for (const chunk of this.queued.splice(0, this.queued.length)) this.push(chunk);
                     break;
                 }
+                case 'input_audio_buffer.speech_started':
+                    this.heardInTurn = false;
+                    this.onSpeech?.('start');
+                    break;
+                case 'input_audio_buffer.speech_stopped':
+                    this.onSpeech?.('stop');
+                    break;
                 case 'conversation.item.input_audio_transcription.delta':
+                    // первые распознанные слова фразы — речь точно есть, перевод будет
+                    if (!this.heardInTurn && (m.delta || m.transcript)) {
+                        this.heardInTurn = true;
+                        this.onSpeech?.('text');
+                    }
+                // fallthrough
                 case 'conversation.item.input_audio_transcription.completed': {
                     const text = m.transcript || m.delta || '';
                     if (!text) break;
@@ -465,7 +539,7 @@ class Session {
                     if (m.delta && !this.sameAsTarget()) this.onText?.('translated', m.delta);
                     break;
                 case 'response.audio.delta':
-                    if (m.delta && !this.sameAsTarget()) this.onVoice?.(m.delta);
+                    if (m.delta && !this.sameAsTarget()) this.onVoice?.(this.level(m.delta));
                     break;
                 case 'error':
                     this.log?.warn('[Translate] ошибка сессии', {
@@ -873,6 +947,16 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                         // видно, правильно ли его разобрали
                         if (kind === 'heard') io.to(socket.id).emit('translateText', { from: peerName, kind, text });
                     },
+                    // начало речи — тем, кому этот перевод придёт голосом
+                    onSpeech: withVoice
+                        ? (state) => {
+                              for (const [id, p] of st.peers) {
+                                  if (id !== socket.id && p.lang === target && (fromPresenter || p.presenter)) {
+                                      io.to(id).emit('translateSpeech', { from: peerName, state });
+                                  }
+                              }
+                          }
+                        : null,
                     onVoice: (b64) => {
                         // Голос — ведущим, а от ведущего — всем: студенту
                         // студента только текст, даже если сессия голосовая
@@ -1140,4 +1224,4 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
     });
 }
 
-module.exports = { enabled, allowedRoom, register, maxSec, langs, setsFor, glossaryFor };
+module.exports = { enabled, allowedRoom, register, maxSec, langs, setsFor, glossaryFor, makeLeveler };
