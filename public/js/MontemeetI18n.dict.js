@@ -235,6 +235,25 @@ window.MontemeetDict = {
         // наши строки на плитке демонстрации и на кнопке заставки концерта
         'Остановить показ': { uk: 'Зупинити демонстрацію', en: 'Stop screen share' },
         'Заставка сцены': { uk: 'Заставка сцени', en: 'Stage splash' },
+        // лимит сессии (MontemeetSession.js, 07.12)
+        'В комнате, кроме вас, никого уже час': {
+            uk: 'У кімнаті, крім вас, нікого вже годину',
+            en: 'No one else has been in the room for an hour',
+        },
+        'Остаться в уроке?': { uk: 'Залишитися на уроці?', en: 'Stay in the lesson?' },
+        'Без ответа урок для вас закончится через': {
+            uk: 'Без відповіді урок для вас завершиться через',
+            en: 'Without an answer, the lesson will end for you in',
+        },
+        'Остаться': { uk: 'Залишитися', en: 'Stay' },
+        'Выйти': { uk: 'Вийти', en: 'Leave' },
+        'Урок идёт почти 12 часов': { uk: 'Урок триває майже 12 годин', en: 'The lesson has been going for almost 12 hours' },
+        'Он завершится для всех через': { uk: 'Він завершиться для всіх через', en: 'It will end for everyone in' },
+        'Урок завершён: в комнате, кроме вас, никого не было больше часа': {
+            uk: 'Урок завершено: у кімнаті, крім вас, нікого не було понад годину',
+            en: 'The lesson has ended: no one else was in the room for over an hour',
+        },
+        'Урок завершён: он шёл 12 часов': { uk: 'Урок завершено: він тривав 12 годин', en: 'The lesson has ended: it ran for 12 hours' },
         // меню «ещё» на телефоне (MontemeetRoles, 01.12)
         'Ещё': { uk: 'Ще', en: 'More' },
         'Чат': { uk: 'Чат', en: 'Chat' },

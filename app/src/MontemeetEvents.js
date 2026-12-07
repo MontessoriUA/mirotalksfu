@@ -709,4 +709,10 @@ function start({ io, roomList: list, log } = {}) {
     if (timer.unref) timer.unref();
 }
 
-module.exports = { start, read };
+// Запись от других модулей Montemeet (лимит сессии, 07.12) — только по комнатам
+// кабинета, как и всё остальное в журнале.
+function note(roomId, rec) {
+    if (managed(roomId)) write(roomId, rec);
+}
+
+module.exports = { start, read, note };

@@ -566,6 +566,10 @@ const roomList = new Map(); // All Rooms
 
 montemeetJournal.start(roomList, log); // Montemeet: session journal poller
 montemeetEvents.start({ io, roomList, log }); // Montemeet: room events (who joined, sent, heard)
+// Montemeet: лимит сессии (07.12) — один в комнате дольше часа и сессия дольше 12 часов
+const { SessionLimit } = require('./MontemeetSessionLimit');
+const montemeetSessionLimit = new SessionLimit({ io, roomList, log, note: montemeetEvents.note });
+montemeetSessionLimit.start();
 
 const presenters = {}; // Collect presenters grp by roomId
 
@@ -2528,6 +2532,11 @@ function startServer() {
         // Montemeet: вопрос «сколько людей в комнате» задают ещё с экрана
         // выбора камеры, до входа, — поэтому обработчик ставим сразу.
         montemeetRoomPeek.register({ socket, roomList, log });
+        // «Остаться» на вопрос лимита сессии: один в комнате — час считается заново
+        socket.on('mmSessionStay', (_d, cb) => {
+            const ok = montemeetSessionLimit.stay(socket);
+            if (typeof cb === 'function') cb({ ok });
+        });
 
         socket.on('clientError', (error) => {
             try {
