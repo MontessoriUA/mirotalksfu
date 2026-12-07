@@ -217,6 +217,10 @@ window.MontemeetDict = {
         'Microphones': { uk: 'Мікрофони', ru: 'Микрофоны' },
         'No microphones found': { uk: 'Мікрофонів не знайдено', ru: 'Микрофоны не найдены' },
         'Microphone Effects': { uk: 'Ефекти мікрофона', ru: 'Эффекты микрофона' },
+        // Montemeet: размытие фона в меню камеры (07.12)
+        'Video Effects': { uk: 'Ефекти відео', ru: 'Эффекты видео' },
+        'Background blur': { uk: 'Розмиття фону', ru: 'Размытие фона' },
+        'Other backgrounds': { uk: 'Інші фони', ru: 'Другие фоны' },
         'Speakers': { uk: 'Динаміки', ru: 'Динамики' },
         'Speaker selection not supported': { uk: 'Вибір динаміків не підтримується', ru: 'Выбор динамиков не поддерживается' },
         'No speakers found': { uk: 'Динаміків не знайдено', ru: 'Динамики не найдены' },

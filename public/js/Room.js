@@ -2085,6 +2085,7 @@ function roomIsReady() {
     ) {
         show(tabVirtualBackgroundBtn);
         rc.showVideoImageSelector();
+        montemeetBlurRowInVideoTab();
     }
     handleButtons();
     handleSelects();
@@ -5190,6 +5191,54 @@ function setupQuickDeviceSwitchDropdowns() {
         appendMenuHeader(videoMenu, 'fas fa-video', 'Cameras');
         appendSelectOptions(videoMenu, videoSelect, 'No cameras found', buildVideoMenu);
 
+        // Montemeet: размытие фона — прямо в меню камеры, как шумоподавление у
+        // микрофона. Оно жило только во вкладке «Фон» окна настроек, и студент
+        // искал его в настройках видео и не нашёл (Иван, 07.12).
+        if (
+            isMediaStreamTrackAndTransformerSupported &&
+            (BUTTONS.settings.virtualBackground !== undefined ? BUTTONS.settings.virtualBackground : true)
+        ) {
+            appendMenuDivider(videoMenu);
+            appendMenuHeader(videoMenu, 'fas fa-wand-magic-sparkles', 'Video Effects');
+
+            const blurRow = document.createElement('div');
+            blurRow.className = 'device-menu-toggle-row';
+            const blurLabelDiv = document.createElement('div');
+            blurLabelDiv.className = 'title';
+            const blurLabel = document.createElement('p');
+            blurLabel.textContent = 'Background blur';
+            blurLabelDiv.appendChild(blurLabel);
+            const blurSwitch = document.createElement('div');
+            blurSwitch.className = 'form-check form-switch form-switch-md title';
+            const blurBox = document.createElement('input');
+            blurBox.type = 'checkbox';
+            blurBox.className = 'form-check-input';
+            blurBox.id = 'montemeetBlurToggle';
+            blurBox.checked = !!virtualBackgroundBlurLevel;
+            blurSwitch.appendChild(blurBox);
+            blurRow.appendChild(blurLabelDiv);
+            blurRow.appendChild(blurSwitch);
+            blurBox.addEventListener('change', () => {
+                // тот же путь, что кнопка размытия во вкладке «Фон»: камера
+                // перезапускается с эффектом, выбор запоминается
+                rc.applyVirtualBackground(blurBox.checked ? 10 : null);
+            });
+            videoMenu.appendChild(blurRow);
+
+            const moreBtn = document.createElement('button');
+            moreBtn.type = 'button';
+            moreBtn.className = 'device-menu-action-btn';
+            const moreIcon = document.createElement('i');
+            moreIcon.className = 'fas fa-image';
+            moreBtn.appendChild(moreIcon);
+            moreBtn.appendChild(document.createTextNode(' Other backgrounds'));
+            moreBtn.addEventListener('click', () => {
+                rc.toggleMySettings();
+                setTimeout(() => tabVirtualBackgroundBtn.click(), 100);
+            });
+            videoMenu.appendChild(moreBtn);
+        }
+
         // Add settings button
         appendMenuDivider(videoMenu);
         const settingsBtn = document.createElement('button');
@@ -7288,6 +7337,29 @@ function adaptAspectRatio(participantsCount) {
 // ####################################################
 // HANDLE INIT VIRTUAL BACKGROUND AND BLUR
 // ####################################################
+
+// Montemeet: размытие фона — и во вкладке «Видео» окна настроек, рядом с
+// выбором камеры (Иван, 07.12: студент искал его в настройках видео — оно
+// было только во вкладке «Фон»). Тот же путь, что кнопка размытия во вкладке
+// «Фон»: камера перезапускается с эффектом, выбор запоминается.
+function montemeetBlurRowInVideoTab() {
+    if (document.getElementById('montemeetBlurVideoTab')) return;
+    const sel = document.getElementById('videoSelect');
+    if (!sel) return;
+    const row = document.createElement('div');
+    row.className = 'montemeet-blur-row';
+    row.innerHTML =
+        '<div class="title"><i class="fas fa-wand-magic-sparkles"></i><p>Background blur</p></div>' +
+        '<div class="form-check form-switch form-switch-md title">' +
+        '<input id="montemeetBlurVideoTab" class="form-check-input" type="checkbox" /></div>';
+    sel.insertAdjacentElement('afterend', row);
+    const box = row.querySelector('input');
+    const sync = () => (box.checked = !!virtualBackgroundBlurLevel);
+    sync();
+    box.addEventListener('change', () => rc.applyVirtualBackground(box.checked ? 10 : null));
+    // выбор мог смениться во вкладке «Фон» или в меню камеры
+    tabVideoDevicesBtn?.addEventListener('click', sync);
+}
 
 function showImageSelector() {
     elemDisplay('imageGrid', true, 'grid');

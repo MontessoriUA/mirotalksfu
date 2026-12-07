@@ -910,3 +910,11 @@ body.montemeet-fit-big #videoMediaContainer [focus-mode] video {
 #whiteboard .whiteboard-header-options .dropdown-menu button {
     white-space: nowrap;
 }
+
+/* Размытие фона во вкладке «Видео» настроек — строкой под выбором камеры (07.12) */
+#tabVideoDevices .montemeet-blur-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 12px;
+}
