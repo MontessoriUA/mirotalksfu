@@ -14,6 +14,17 @@
 
 window.MontemeetDict = {
     MSG: {
+        // ---- устройство пропало посреди урока (MontemeetDevices.js) ----
+        'Микрофон отключился — перешли на': { uk: 'Мікрофон відключився — перейшли на', en: 'Microphone disconnected, switched to' },
+        'Камера отключилась — перешли на': { uk: 'Камера відключилася — перейшли на', en: 'Camera disconnected, switched to' },
+        'Микрофон отключился — включим снова, когда он появится': {
+            uk: 'Мікрофон відключився — увімкнемо знову, щойно він з’явиться',
+            en: 'Microphone disconnected. It will turn back on when it reappears',
+        },
+        'Камера отключилась — включим снова, когда она появится': {
+            uk: 'Камера відключилася — увімкнемо знову, щойно вона з’явиться',
+            en: 'Camera disconnected. It will turn back on when it reappears',
+        },
         // ---- панель перевода (MontemeetTranslate.js); названия языков она ставит сама ----
         'Перевод': { uk: 'Переклад', en: 'Translation' },
         'Перевод: включить или выключить': { uk: 'Переклад: увімкнути або вимкнути', en: 'Translation: on or off' },

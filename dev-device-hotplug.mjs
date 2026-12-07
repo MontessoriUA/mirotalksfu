@@ -51,8 +51,14 @@ try {
         window.__ctp = [];
         const md = navigator.mediaDevices;
         const realGum = md.getUserMedia.bind(md);
-        md.getUserMedia = (c) => {
+        const realEnum0 = md.enumerateDevices.bind(md);
+        md.getUserMedia = async (c) => {
             window.__gum.push(JSON.stringify(c));
+            // «гарнитура» — подменная: захватываем вместо неё настоящий фальшивый микрофон
+            if (c?.audio?.deviceId?.exact === 'headset-mic') {
+                const real = (await realEnum0()).find((d) => d.kind === 'audioinput' && /Fake Audio Input 1/.test(d.label));
+                c = { ...c, audio: { ...c.audio, deviceId: { exact: real.deviceId } } };
+            }
             return realGum(c);
         };
         const realCtp = rc.closeThenProduce.bind(rc);

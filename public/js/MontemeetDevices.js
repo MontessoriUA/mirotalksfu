@@ -140,6 +140,39 @@ const MontemeetDevices = (() => {
     }
 
     const BUSY = new Set(['NotReadableError', 'AbortError', 'TrackStartError']);
+    // Выбранного устройства больше нет: выдернули гарнитуру, пока урок шёл.
+    // Оживление дорожки (MontemeetRevive.js) просило его же по точному id, и
+    // Safari отвечал OverconstrainedError — сток показывал окно «Доступ
+    // запрещён», микрофон оставался выключенным (Иван, 07.12). Переходим на
+    // другое устройство так же, как с занятым, — настоящие вперёд виртуальных.
+    const GONE = (err, constraints, key) =>
+        !!deviceIdOf(constraints, key) &&
+        ((err?.name === 'OverconstrainedError' && (!err.constraint || err.constraint === 'deviceId')) ||
+            err?.name === 'NotFoundError');
+    const VIRTUAL = /blackhole|splitcam|virtual|loopback|aggregate|soundflower|system audio|zoomaudio|teams audio|vb-audio|cable|voicemeeter|krisp|obs|ndi|camo|ecamm/i;
+    // Какое устройство стоит за id — по удачным захватам. Пропавшее устройство
+    // часто возвращается под новым id (переподключили гарнитуру, Safari
+    // перечислил заново) — узнаём его по названию и переходим на него же, молча
+    // (Иван, 07.12: «не просто на другой реальный, а на тот же, что и ранее, и
+    // незаметно»).
+    const known = new Map(); // id -> название
+    function rememberCapture(constraints, stream) {
+        try {
+            for (const t of stream.getTracks()) {
+                const key = t.kind === 'video' ? 'video' : 'audio';
+                const asked = deviceIdOf(constraints, key);
+                if (asked && t.label) known.set(asked, t.label);
+                const got = t.getSettings?.().deviceId;
+                if (got && t.label) known.set(got, t.label);
+            }
+        } catch (e) {
+            /* не мешаем захвату */
+        }
+    }
+    // Своё устройство так и не нашлось — ждём его: появится, и MontemeetRoles
+    // (проверка устройств) молча вернёт на него. off — захват из-за пропажи
+    // остался выключенным, его надо будет включить самим.
+    const lost = (window.MontemeetLostDevice = { audio: null, video: null });
     const label = (d) => String(d.label || '').toLowerCase();
 
     // Камеры, которые кормят SplitCam, заняты им же. Выбрать такую — остаться
@@ -317,28 +350,61 @@ const MontemeetDevices = (() => {
             try {
                 const stream = await stock(constraints);
                 if (constraints?.audio) logApplied(stream);
+                rememberCapture(constraints, stream);
                 return stream;
             } catch (err) {
                 const key = constraints?.video ? 'video' : constraints?.audio ? 'audio' : null;
-                if (!BUSY.has(err?.name) || !key) {
+                const gone = !!key && GONE(err, constraints, key);
+                if ((!BUSY.has(err?.name) && !gone) || !key) {
                     reportGumError(constraints, err);
                     throw err;
                 }
                 const kind = key === 'video' ? 'videoinput' : 'audioinput';
                 const { match } = await patterns();
                 const failed = deviceIdOf(constraints, key);
+                const wasLabel = known.get(failed) || '';
+                // то же устройство (вернулось под тем же или новым id) — первым
+                const same = (d) => gone && (d.deviceId === failed || (!!wasLabel && d.label === wasLabel));
+                const rank = (d) =>
+                    (same(d) ? 4 : 0) + (match && label(d).includes(match) ? 2 : 0) + (VIRTUAL.test(d.label || '') ? 0 : 1);
                 const list = (await md.enumerateDevices())
-                    .filter((d) => d.kind === kind && d.deviceId && d.deviceId !== failed)
-                    .sort((a, b) => Number(label(b).includes(match)) - Number(label(a).includes(match)));
+                    .filter((d) => d.kind === kind && d.deviceId && (gone || d.deviceId !== failed))
+                    .sort((a, b) => rank(b) - rank(a));
+                const say = typeof window.mmT === 'function' ? window.mmT : (x) => x;
                 for (const dev of list) {
                     try {
                         const stream = await stock(withDevice(constraints, key, dev.deviceId));
-                        console.warn(`MontemeetDevices: устройство занято, перешли на «${dev.label || dev.deviceId}»`);
+                        const itself = same(dev);
+                        console.warn(
+                            `MontemeetDevices: устройство ${gone ? 'пропало' : 'занято'}, ` +
+                                `${itself ? 'нашлось снова' : 'перешли на'} «${dev.label || dev.deviceId}»`
+                        );
                         rememberChoice(key, dev.deviceId);
-                        if (typeof MontemeetDiag !== 'undefined') MontemeetDiag.report('gum-fallback', { kind: key, name: err.name });
+                        rememberCapture(withDevice(constraints, key, dev.deviceId), stream);
+                        if (typeof MontemeetDiag !== 'undefined') {
+                            MontemeetDiag.report('gum-fallback', { kind: key, name: err.name, same: itself ? 1 : 0 });
+                        }
+                        // своё — молча; чужое — скажем и будем ждать своё
+                        if (gone && !itself) {
+                            if (wasLabel) lost[key] = { label: wasLabel, at: Date.now(), off: false };
+                            if (typeof userLog === 'function') {
+                                const what = key === 'audio' ? say('Микрофон отключился — перешли на') : say('Камера отключилась — перешли на');
+                                userLog('info', `${what} «${dev.label || '—'}»`, 'top-end', 6000);
+                            }
+                        }
+                        if (itself) lost[key] = null;
                         return stream;
                     } catch (e) {
                         /* и это занято — пробуем следующее */
+                    }
+                }
+                if (gone) {
+                    // ни своего, ни другого — ждём своё; окно стока не показываем
+                    if (wasLabel) lost[key] = { label: wasLabel, at: Date.now(), off: true };
+                    try {
+                        err.mmGone = true;
+                    } catch (e) {
+                        /* у ошибки браузера поле может не писаться */
                     }
                 }
                 reportGumError(constraints, err);
@@ -355,6 +421,22 @@ const MontemeetDevices = (() => {
         if (typeof window.handleMediaError !== 'function' || window.handleMediaError._mm) return;
         const stock = window.handleMediaError;
         const wrapped = function (mediaType, err, ...rest) {
+            // Устройство пропало посреди урока, и заменить нечем: вместо окна
+            // «Доступ запрещён» — короткое уведомление; вернётся — включим сами.
+            const inRoom = mediaType === 'audioType' || mediaType === 'videoType';
+            const goneErr =
+                err?.mmGone ||
+                err?.name === 'NotFoundError' ||
+                (err?.name === 'OverconstrainedError' && (!err.constraint || err.constraint === 'deviceId'));
+            if (inRoom && goneErr) {
+                const say = typeof window.mmT === 'function' ? window.mmT : (x) => x;
+                const text =
+                    mediaType === 'audioType'
+                        ? say('Микрофон отключился — включим снова, когда он появится')
+                        : say('Камера отключилась — включим снова, когда она появится');
+                if (typeof userLog === 'function') userLog('warning', text, 'top-end', 6000);
+                return;
+            }
             if (mediaType === 'video' && BUSY.has(err?.name)) {
                 console.warn('MontemeetDevices: свободной камеры нет — входим без неё');
                 try {

@@ -1157,6 +1157,36 @@ const MontemeetRoles = (() => {
     const PSEUDO_ID = new Set(['default', 'communications', '']);
     let realIn = null; // id настоящих микрофонов в прошлый раз
     let realOut = null; // и выходов
+    let realCam = null; // и камер
+    // Своё устройство пропало посреди урока (MontemeetDevices.js пишет, какое) —
+    // вернулось, и мы молча переходим на него же; если из-за пропажи захват
+    // остался выключенным — включаем (Иван, 07.12: «на тот же, что и ранее, и
+    // незаметно»). Ждём не дольше 15 минут: потом это уже другой урок.
+    const LOST_WAIT_MS = 15 * 60 * 1000;
+    function returnLost(list, key, fresh) {
+        const lost = window.MontemeetLostDevice?.[key];
+        if (!lost || Date.now() - lost.at > LOST_WAIT_MS) return false;
+        const dev = list.find((d) => fresh.has(d.deviceId) && d.label === lost.label);
+        if (!dev) return false;
+        window.MontemeetLostDevice[key] = null;
+        const type = key === 'audio' ? 'audioType' : 'videoType';
+        const selIds = key === 'audio' ? ['microphoneSelect', 'initMicrophoneSelect'] : ['videoSelect', 'initVideoSelect'];
+        for (const id of selIds) {
+            const el = document.getElementById(id);
+            if (el && [...el.options].some((o) => o.value === dev.deviceId)) el.value = dev.deviceId;
+        }
+        const r = typeof rc !== 'undefined' ? rc : null;
+        const live = !!r?.producerLabel?.get(type);
+        // идёт другое устройство — пересаживаем; выключено пропажей — включаем;
+        // выключил сам человек (после пропажи нажал «выключить») — не трогаем
+        if (live || lost.off) r?.closeThenProduce?.(type, dev.deviceId);
+        try {
+            if (typeof MontemeetDiag !== 'undefined') MontemeetDiag.report('gum-fallback', { kind: key, name: 'returned', same: 1 });
+        } catch (e) {
+            /* журнал не обязателен */
+        }
+        return true;
+    }
     const realOf = (list, kind) =>
         new Set(
             list
@@ -1190,18 +1220,28 @@ const MontemeetRoles = (() => {
         deviceSnapshot = now;
         const inNow = realOf(list, 'audioinput');
         const outNow = realOf(list, 'audiooutput');
+        // камеры — все, и виртуальные: возвращаем только ту, что пропала, по названию
+        const camNow = new Set(list.filter((d) => d.kind === 'videoinput' && d.deviceId).map((d) => d.deviceId));
         const inWas = realIn;
         const outWas = realOut;
+        const camWas = realCam;
         realIn = inNow;
         realOut = outNow;
+        realCam = camNow;
         if (!was) return;
         if (was.audio !== now.audio) await rebuildDeviceSelects('audio');
         if (was.video !== now.video) await rebuildDeviceSelects('video');
         // новые настоящие устройства — после пересборки списков, иначе их там нет
+        const freshOf = (now, before) => new Set([...now].filter((id) => !before.has(id)));
         if (inWas) {
-            const fresh = list.find((d) => d.kind === 'audioinput' && inNow.has(d.deviceId) && !inWas.has(d.deviceId));
-            if (fresh) pickNewDevice(['microphoneSelect', 'initMicrophoneSelect'], fresh.deviceId, fresh.label, 'Микрофон');
+            const freshIds = freshOf(inNow, inWas);
+            // вернулось своё — молча; новое чужое — как раньше, с подсказкой
+            if (!returnLost(list, 'audio', freshIds)) {
+                const fresh = list.find((d) => d.kind === 'audioinput' && freshIds.has(d.deviceId));
+                if (fresh) pickNewDevice(['microphoneSelect', 'initMicrophoneSelect'], fresh.deviceId, fresh.label, 'Микрофон');
+            }
         }
+        if (camWas) returnLost(list, 'video', freshOf(camNow, camWas));
         if (outWas && typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype) {
             const fresh = list.find((d) => d.kind === 'audiooutput' && outNow.has(d.deviceId) && !outWas.has(d.deviceId));
             if (fresh) pickNewDevice(['speakerSelect', 'initSpeakerSelect'], fresh.deviceId, fresh.label, 'Звук');
