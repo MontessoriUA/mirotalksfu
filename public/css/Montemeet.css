@@ -151,6 +151,21 @@ body.montemeet-student .navbar-dropdown-item:has([id$='__videoMirror']) {
 #montemeetPcSoundBtn.montemeet-on {
     color: lime !important;
 }
+/* пунктом меню у стрелки настроек (ИЗО, языки, школа — 07.12): значок и
+   подпись в строку, как у соседних пунктов */
+#montemeetPcSoundBtn.montemeet-in-menu {
+    display: flex !important;
+    align-items: center;
+    gap: 8px;
+    text-align: left;
+}
+#montemeetPcSoundBtn.montemeet-in-menu svg {
+    display: inline-block;
+    margin: 0;
+    width: 20px;
+    height: 17px;
+    flex: none;
+}
 
 /* the chat alone in the panel takes its full width (the split hides plist —
    the stock 300px margin was reserved for the list on the left) */

@@ -658,12 +658,22 @@ const MontemeetRoles = (() => {
         btn.innerHTML =
             '<svg viewBox="0 0 22 19" width="27" height="23" fill="currentColor"><rect x="1" y="1" width="20" height="14.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 17h5l1 1.6h-7z"/><path d="M15.3 3.8 9.4 5.1v5a2.3 2.3 0 1 0 1.3 2.07V7.8l3.3-.73v2.6a2.3 2.3 0 1 0 1.3 2.07z"/></svg>';
         btn.addEventListener('click', togglePcSound);
-        const anchorBtn =
-            document.getElementById('montemeetFileShareBtn') || document.getElementById('participantsButton');
-        if (anchorBtn && anchorBtn.parentElement === bar) {
-            bar.insertBefore(btn, anchorBtn.nextSibling);
+        // На уроках ИЗО, языков и школы звук компьютера нужен редко — ему место
+        // в меню у стрелки настроек, а не в панели (Иван, 07.12). Пункт меню — с
+        // подписью, как остальные пункты там.
+        const extraMenu = document.getElementById('settingsExtraMenu');
+        if (MontemeetProfile.name() === 'anchored-group' && extraMenu) {
+            btn.classList.add('montemeet-in-menu');
+            btn.insertAdjacentHTML('beforeend', ` <span>${mmT('Звук компьютера')}</span>`);
+            extraMenu.appendChild(btn);
         } else {
-            bar.appendChild(btn);
+            const anchorBtn =
+                document.getElementById('montemeetFileShareBtn') || document.getElementById('participantsButton');
+            if (anchorBtn && anchorBtn.parentElement === bar) {
+                bar.insertBefore(btn, anchorBtn.nextSibling);
+            } else {
+                bar.appendChild(btn);
+            }
         }
         updatePcSoundBtn();
         if (MontemeetProfile.name() === 'dance') {
@@ -746,6 +756,7 @@ const MontemeetRoles = (() => {
             }
         }
         for (const btn of bar.querySelectorAll('button[id^="montemeet"]')) {
+            if (btn.closest('#settingsExtraMenu')) continue; // у пункта меню своя подпись
             const t = btn.getAttribute('title');
             if (!t) continue;
             btn.removeAttribute('title');
@@ -817,10 +828,24 @@ const MontemeetRoles = (() => {
     // choice always wins — once virtualBackgroundSettings exists (including an
     // explicit "no effect"), the default never fires again. Students unaffected.
     // Returns true when done (or not applicable) so the poll can stop.
+    let blurHintShown = false;
     function ensureBlurDefault() {
         try {
-            const ov = MontemeetProfile.overrides ? MontemeetProfile.overrides() : null;
+            // свои настройки педагога важнее комнатных: урок он может вести и в
+            // чужой комнате (Иван, 07.12)
+            const ov = MontemeetProfile.mine?.() || (MontemeetProfile.overrides ? MontemeetProfile.overrides() : null);
             if (!ov || !ov.blurSelf) return true;
+            // Размытие стока держится на MediaStreamTrackProcessor — он есть только в
+            // браузерах на Chromium. В Safari кнопки эффектов нет, и размытие молча
+            // не включалось (Иван, 07.12) — говорим об этом один раз.
+            if (typeof isMediaStreamTrackAndTransformerSupported !== 'undefined' && !isMediaStreamTrackAndTransformerSupported) {
+                if (typeof isPresenter !== 'undefined' && isPresenter && !blurHintShown) {
+                    blurHintShown = true;
+                    if (typeof userLog === 'function')
+                        userLog('info', mmT('Размытие фона в этом браузере недоступно — оно работает в Chrome и Edge'), 'top-end', 8000);
+                }
+                return true;
+            }
             if (localStorage.getItem('virtualBackgroundSettings')) return true;
             if (typeof rc === 'undefined' || !rc || !rc.producerExist) return false;
             if (!rc.producerExist(mediaType.video)) return false; // wait for the camera producer

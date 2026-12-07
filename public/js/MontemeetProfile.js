@@ -124,6 +124,8 @@ const MontemeetProfile = (() => {
         layout: () => (profile && profile.layout) || null,
         roles: () => (profile && profile.roles) || null,
         overrides: () => (profile && profile.overrides) || null,
+        // свои настройки вошедшего педагога (по почте), где бы он ни вёл урок
+        mine: () => (profile && profile.myOverrides) || null,
         style: () => (profile && profile.style) || null,
         isMusic: () => !!(profile && profile.audio && profile.audio.noiseSuppression === false),
         recordingOff: () => !!(profile && profile.recordingOff), // школа запретила запись урока

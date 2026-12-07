@@ -236,6 +236,11 @@ window.MontemeetDict = {
         'Остановить показ': { uk: 'Зупинити демонстрацію', en: 'Stop screen share' },
         'Заставка сцены': { uk: 'Заставка сцени', en: 'Stage splash' },
         'Доска': { uk: 'Дошка', en: 'Whiteboard' },
+        'Звук компьютера': { uk: 'Звук комп’ютера', en: 'Computer sound' },
+        'Размытие фона в этом браузере недоступно — оно работает в Chrome и Edge': {
+            uk: 'Розмиття фону в цьому браузері недоступне — воно працює в Chrome і Edge',
+            en: 'Background blur is not available in this browser — it works in Chrome and Edge',
+        },
         'Микрофон и динамики': { uk: 'Мікрофон і динаміки', en: 'Microphone and speakers' },
         'Выбор камеры': { uk: 'Вибір камери', en: 'Choose camera' },
         'Ещё возможности': { uk: 'Ще можливості', en: 'More options' },

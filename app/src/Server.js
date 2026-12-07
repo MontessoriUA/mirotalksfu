@@ -948,7 +948,19 @@ function startServer() {
 
     // Montemeet: room profile (audio/layout presets) for the client
     app.get('/profile/:roomId', (req, res) => {
-        res.status(200).json(montemeetProfiles.forRoom(req.params.roomId));
+        const room = req.params.roomId;
+        const out = montemeetProfiles.forRoom(room);
+        // Свои настройки педагога — по почте входа, а не по комнате (07.12):
+        // «размывать мой фон» Иван включил себе, а урок вёл в чужой комнате, где
+        // его не было. Как и голос перевода — по аккаунту (записка ВЕБУ-27.11).
+        try {
+            const email = req.headers['x-forwarded-email'] || montemeetProfiles.emailFromGrant(req.headers.cookie, room);
+            const own = email ? montemeetProfiles.roomOfEmail(email) : null;
+            if (own) out.myOverrides = montemeetProfiles.forRoom(own).overrides || null;
+        } catch (e) {
+            /* без своих настроек — по комнате, как раньше */
+        }
+        res.status(200).json(out);
     });
 
     // main page
