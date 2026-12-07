@@ -101,9 +101,32 @@ const GLOSSARY_DIR =
 
 const DIRECTIONS_FILE = 'directions.json';
 
+// Папку перечитываем, когда в ней что-то поменялось (смотрим не чаще раза в
+// 30 с): раньше словари читались один раз, и новый файл ждал перезапуска
+// конференции.
+let glossariesSig = '';
+let glossariesCheckedAt = 0;
+function glossaryDirSig() {
+    try {
+        return fs
+            .readdirSync(GLOSSARY_DIR)
+            .filter((f) => f.endsWith('.json'))
+            .sort()
+            .map((f) => `${f}:${fs.statSync(path.join(GLOSSARY_DIR, f)).mtimeMs}`)
+            .join('|');
+    } catch {
+        return '';
+    }
+}
+
 function loadGlossaries(log) {
-    if (glossaries !== null) return glossaries;
-    glossaries = { subjects: {}, titles: {}, byDirection: {} };
+    const now = Date.now();
+    if (glossaries !== null && now - glossariesCheckedAt < 30000) return glossaries;
+    glossariesCheckedAt = now;
+    const sig = glossaryDirSig();
+    if (glossaries !== null && sig === glossariesSig) return glossaries;
+    glossariesSig = sig;
+    glossaries = { subjects: {}, titles: {}, match: {}, byDirection: {}, withSubjects: {} };
     let files = [];
     try {
         files = fs.readdirSync(GLOSSARY_DIR).filter((f) => f.endsWith('.json'));
@@ -111,7 +134,7 @@ function loadGlossaries(log) {
         log?.warn('[Translate] папка глоссариев не прочитана', { dir: GLOSSARY_DIR, error: err.message });
         return glossaries;
     }
-    for (const file of files) {
+    for (const file of files.sort()) {
         const key = file.replace(/\.json$/, '');
         try {
             const spec = JSON.parse(fs.readFileSync(path.join(GLOSSARY_DIR, file), 'utf8'));
@@ -121,10 +144,16 @@ function loadGlossaries(log) {
                 for (const [dir, list] of Object.entries(spec)) {
                     if (Array.isArray(list)) glossaries.byDirection[dir] = list;
                 }
+                if (spec.withSubjects && typeof spec.withSubjects === 'object') {
+                    for (const [dir, list] of Object.entries(spec.withSubjects)) {
+                        if (Array.isArray(list)) glossaries.withSubjects[dir] = list;
+                    }
+                }
                 continue;
             }
             glossaries.subjects[key] = spec.pairs || {};
             glossaries.titles[key] = spec.title || key;
+            glossaries.match[key] = Array.isArray(spec.match) ? spec.match : [];
         } catch (err) {
             log?.warn('[Translate] глоссарий не прочитан', { file, error: err.message });
         }
@@ -136,31 +165,55 @@ function loadGlossaries(log) {
     return glossaries;
 }
 
-// Какие наборы терминов берём в комнате этого направления. Направление
-// (оно же тип комнаты) кабинет выводит из направления педагога, и педагог на
-// него не влияет — выбора предмета на уроке больше нет (Иван, 26.11): в
-// музыкальной комнате уходят все музыкальные наборы разом, а предметные файлы
-// остаются просто способом хранить термины по разделам.
-function setsFor(direction, log) {
+const normSubject = (x) =>
+    String(x || '')
+        .toLowerCase()
+        .replace(/ё/g, 'е')
+        .trim();
+
+// Какие наборы терминов берём в комнате. Главное — предметы педагога (кабинет
+// знает их по урокам за год, 07.12): тип комнаты у математики, ИЗО, языков и
+// дошкольного один и тот же, и по нему словарь не выбрать. Набор берётся, если
+// название предмета совпадает с одним из его «match» или содержит его
+// («классическая гитара» — «гитара»). Порядок — по предметам, самый частый
+// первым: при совпадении ключа выигрывает раньше взятый. К ним — базовые наборы
+// направления (withSubjects в directions.json: музыке — общий).
+//
+// Предметы неизвестны или ни один не узнан — как раньше: по направлению
+// (оно же тип комнаты) из directions.json; направления нет в карте — только
+// общий набор.
+function setsFor(direction, subjects, log) {
     const all = loadGlossaries(log);
+    const subj = (subjects || []).map(normSubject).filter(Boolean);
+    const matched = [];
+    for (const s of subj) {
+        for (const [key, names] of Object.entries(all.match)) {
+            if (matched.includes(key)) continue;
+            if (names.some((m) => (m = normSubject(m)) && (s === m || s.includes(m)))) matched.push(key);
+        }
+    }
+    if (matched.length) {
+        const base = all.withSubjects[String(direction || '')] || [];
+        return [...new Set([...base, ...matched])];
+    }
     const named = all.byDirection[String(direction || '')];
     if (Array.isArray(named)) return named;
-    // Направления нет в карте — берём только общий набор, если он есть.
     return all.subjects.common ? ['common'] : [];
 }
 
-// Словарь для пары языков «откуда → куда» в комнате этого направления.
-function glossaryFor(fromLang, toLang, direction, log) {
+// Словарь для пары языков «откуда → куда» в комнате этого направления и с
+// этими предметами педагога.
+function glossaryFor(fromLang, toLang, direction, log, subjects) {
     const all = loadGlossaries(log);
     if (!fromLang || !toLang || fromLang === toLang) return null;
 
     const out = {};
-    for (const key of setsFor(direction, log)) {
+    for (const key of setsFor(direction, subjects, log)) {
         const pairs = key && all.subjects[key];
         if (!pairs) continue;
         const direct = pairs[`${fromLang}-${toLang}`];
         if (direct) {
-            Object.assign(out, direct);
+            for (const [term, translated] of Object.entries(direct)) if (!(term in out)) out[term] = translated;
             continue;
         }
         // обратного направления в файле нет — строим из прямого
@@ -243,6 +296,7 @@ class Session {
         source,
         target,
         direction,
+        subjects,
         voice,
         readyVoice,
         textOnly,
@@ -262,6 +316,7 @@ class Session {
         this.target = target;
         this.source = source || null; // язык говорящего — нужен для глоссария
         this.direction = direction || null; // направление комнаты: от него словарь
+        this.subjects = Array.isArray(subjects) ? subjects : []; // предметы педагога — главное для словаря
         this.readyVoice = readyVoice || null; // заранее созданный голос { id, model }
         this.log = log;
         this.onText = onText;
@@ -298,7 +353,7 @@ class Session {
 
         ws.on('open', () => {
             const translation = { language: this.target };
-            const g = glossaryFor(this.source, this.target, this.direction, this.log);
+            const g = glossaryFor(this.source, this.target, this.direction, this.log, this.subjects);
             if (g) translation.corpus = { phrases: g };
 
             const session = {
@@ -781,6 +836,11 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     from: peerName,
                     'на язык': target,
                     голос: withVoice ? (isPresenter?.() ? teacherVoice.voice : st.voices.student) : 'нет, только текст',
+                    словари: setsFor(
+                        montemeetProfiles.forRoom(roomId)?.name || null,
+                        montemeetProfiles.subjectsOf(roomId),
+                        log
+                    ).join(', ') || 'нет',
                     ход: TURN(),
                     скорость: SPEECH_RATE(),
                 });
@@ -794,6 +854,9 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     // выводит его из направления педагога, так что словарь
                     // определён заранее и выбирать на уроке нечего.
                     direction: montemeetProfiles.forRoom(roomId)?.name || null,
+                    // Предметы педагога комнаты (по урокам за год) — по ним
+                    // словарь: математике свой, ИЗО свой (07.12).
+                    subjects: montemeetProfiles.subjectsOf(roomId),
                     // готовый голос берём только для речи педагога: он его и
                     // записывал
                     readyVoice: isPresenter?.() ? teacherVoice.ready : null,
@@ -1077,4 +1140,4 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
     });
 }
 
-module.exports = { enabled, allowedRoom, register, maxSec, langs };
+module.exports = { enabled, allowedRoom, register, maxSec, langs, setsFor, glossaryFor };

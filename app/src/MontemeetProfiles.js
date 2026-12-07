@@ -130,6 +130,14 @@ function presenterVoiceId(roomId) {
     return v && v.id ? v : null;
 }
 
+// Предметы педагога этой комнаты — по его урокам за год (кабинет, 07.12): по
+// ним выбирается словарь перевода. Нет записи — пустой список.
+function subjectsOf(roomId) {
+    const { roomSubjects: byRoom = {} } = load() || {};
+    const v = Object.prototype.hasOwnProperty.call(byRoom, roomId) ? byRoom[roomId] : null;
+    return Array.isArray(v) ? v.map((x) => String(x)) : [];
+}
+
 function presenterVoice(roomId) {
     const { presenterVoice: byRoom = {} } = load() || {};
     const v = Object.prototype.hasOwnProperty.call(byRoom, roomId) ? byRoom[roomId] : null;
@@ -349,6 +357,7 @@ module.exports = {
     forRoom,
     presenterVoice,
     presenterVoiceId,
+    subjectsOf,
     translateLangs,
     translateRooms,
     isManagedRoom,
