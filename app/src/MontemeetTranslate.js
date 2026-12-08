@@ -410,6 +410,66 @@ class EaseGuard {
     }
 }
 
+// ---------- голос перевода полегче: 16 кГц ----------
+//
+// Голос перевода приходит от поставщика PCM16 24 кГц; в base64 это ~510 кбит/с
+// на один голос — втрое больше голоса участника в Opus. На слабой сети TCP с
+// таким потоком сам даёт рывки поверх поставщика (записка моба ВЕБУ-08.12 §3;
+// Иван: «увеличивать задержку из-за несжатого потока — непозволительная
+// роскошь»). Клиент, который это умеет, просит в translateJoin voiceRate 16000
+// и voiceBin: голос ему — 16 кГц двоичным, вдвое легче. Голосу 16 кГц хватает.
+//
+// Перевод частоты 24 → 16 кГц: на каждые 1,5 входных отсчёта — один выходной,
+// окно-синк с отсечкой 7,6 кГц (выше — уже было бы наложение) и окном Блэкмана,
+// по 16 отсчётов в обе стороны. Состояние живёт между кусками — на стыках нет
+// щелчков.
+const DOWN_K = 16;
+const DOWN_FC = 7600 / 24000;
+function downKernel(frac) {
+    const h = new Float32Array(2 * DOWN_K);
+    for (let j = 0; j < 2 * DOWN_K; j++) {
+        const t = j - (DOWN_K - 1) - frac; // от −K+1 до K
+        const x = 2 * DOWN_FC * t;
+        const sinc = x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
+        const w = 0.42 + 0.5 * Math.cos((Math.PI * t) / DOWN_K) + 0.08 * Math.cos((2 * Math.PI * t) / DOWN_K);
+        h[j] = 2 * DOWN_FC * sinc * Math.max(0, w);
+    }
+    return h;
+}
+const DOWN_KERNELS = [downKernel(0), downKernel(0.5)];
+
+class Down16 {
+    constructor() {
+        this.hist = new Float32Array(0);
+        this.pos = 0; // где во входе следующий выходной отсчёт
+    }
+    // buf — PCM16 LE 24 кГц; вернёт PCM16 LE 16 кГц
+    push(buf) {
+        const n = buf.length >> 1;
+        const x = new Float32Array(this.hist.length + n);
+        x.set(this.hist);
+        for (let i = 0; i < n; i++) x[this.hist.length + i] = buf.readInt16LE(i * 2) / 32768;
+        const out = [];
+        while (this.pos + DOWN_K < x.length) {
+            const i0 = Math.floor(this.pos);
+            const h = DOWN_KERNELS[this.pos - i0 >= 0.25 ? 1 : 0];
+            let y = 0;
+            for (let j = 0; j < 2 * DOWN_K; j++) {
+                const idx = i0 - (DOWN_K - 1) + j;
+                if (idx >= 0) y += x[idx] * h[j];
+            }
+            out.push(y);
+            this.pos += 1.5;
+        }
+        const drop = Math.max(0, Math.floor(this.pos) - DOWN_K);
+        this.hist = x.slice(drop);
+        this.pos -= drop;
+        const res = Buffer.alloc(out.length * 2);
+        for (let i = 0; i < out.length; i++) res.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(out[i] * 32767))), i * 2);
+        return res;
+    }
+}
+
 // Уровень куска PCM16 (base64), dBFS
 function dbOfPcm(b64) {
     try {
@@ -871,6 +931,9 @@ function stateOf(roomId) {
             // выбранный голос»). Браузер студента сообщает его сам
             // (translateMyVoice). Нет записи — общий голос студентов.
             voiceOf: new Map(), // имя -> 'female' | 'male'
+            // В каком виде слать голос перевода этому слушателю (translateJoin
+            // voiceRate / voiceBin, 08.12): id сокета -> { rate, bin }.
+            voiceFmt: new Map(),
             // Кому переводить: всем студентам или выбранным (решение Ивана
             // 01.12). «Выбранным» — только тем, кому педагог поставил язык в
             // списке участников. На концерте умолчание «выбранным»: язык нужен
@@ -1068,8 +1131,12 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
         /* сокет уже ушёл */
     }
 
-    socket.on('translateJoin', ({ lang } = {}, cb) => {
+    socket.on('translateJoin', ({ lang, voiceRate, voiceBin } = {}, cb) => {
         const want = String(lang || '').trim();
+        // голос перевода полегче — если клиент умеет (записка моба ВЕБУ-08.12 §3)
+        if (langs().has(want)) {
+            stateOf(roomId).voiceFmt.set(socket.id, { rate: Number(voiceRate) === 16000 ? 16000 : 24000, bin: voiceBin === true });
+        }
         if (!langs().has(want)) {
             // Пустой язык — это проба «есть ли перевод в комнате». Отвечаем и
             // заодно говорим, ведущий ли спрашивает: от этого зависит, покажет
@@ -1218,6 +1285,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     скорость: SPEECH_RATE(),
                 });
                 tone.opened();
+                let down16 = new Down16(); // голос этой сессии в 16 кГц — для тех, кто просил
                 session = new Session({
                     roomId,
                     fromId: socket.id,
@@ -1287,10 +1355,26 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                         // Голос — ведущим, а от ведущего — всем: студенту
                         // студента только текст, даже если сессия голосовая
                         // ради педагога того же языка.
+                        // Каждому — в его виде: 24 кГц base64 (как было), а кто
+                        // просил — 16 кГц и/или двоичным. Каждый вид считаем
+                        // один раз на кусок.
+                        const listeners = [];
                         for (const [id, p] of st.peers) {
                             if (id !== socket.id && p.lang === target && (fromPresenter || p.presenter)) {
-                                io.to(id).emit('translateVoice', { from: peerName, audio: b64 });
+                                listeners.push([id, st.voiceFmt.get(id) || { rate: 24000, bin: false }]);
                             }
+                        }
+                        if (!listeners.length) return;
+                        const made = {};
+                        const raw24 = () => (made.raw24 ||= Buffer.from(b64, 'base64'));
+                        let raw16 = null;
+                        if (listeners.some(([, f]) => f.rate === 16000)) raw16 = down16.push(raw24());
+                        else down16 = new Down16(); // никому не нужно — следующий раз с чистого листа
+                        for (const [id, f] of listeners) {
+                            let audio;
+                            if (f.rate === 16000) audio = f.bin ? raw16 : (made.b64_16 ||= raw16.toString('base64'));
+                            else audio = f.bin ? raw24() : b64;
+                            io.to(id).emit('translateVoice', { from: peerName, audio, rate: f.rate });
                         }
                     },
                     onFail: (reason) => {
@@ -1560,6 +1644,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
         const st = roomsState.get(roomId);
         if (!st || !st.peers.has(socket.id)) return;
         st.peers.delete(socket.id);
+        st.voiceFmt.delete(socket.id);
         for (const [k, s] of st.sessions) {
             if (k.startsWith(`${socket.id}->`)) {
                 s.stop();
@@ -1623,4 +1708,5 @@ module.exports = {
     dbOfPcm,
     majorityScript,
     EaseGuard,
+    Down16,
 };

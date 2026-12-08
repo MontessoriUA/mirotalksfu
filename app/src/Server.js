@@ -946,6 +946,21 @@ function startServer() {
         ]);
     });
 
+    // Montemeet: iOS Universal Links — пара к assetlinks.json (записка моба ВЕБУ-08.12 §5).
+    // Приложение для iOS объявляет домен applinks:meet.montessori.ua; чтобы ссылка
+    // `/join/<комната>` открывала на iPad и iPhone приложение, а не Safari, Apple забирает
+    // этот файл через свой CDN (кэширует до суток): 200, application/json, без переадресации
+    // и без входа. Раньше по этому адресу отдавалась HTML-страница. Корневой путь — старый,
+    // iOS проверяет и его.
+    const appleAppSiteAssociation = {
+        applinks: {
+            details: [{ appIDs: ['65Q4Z48NT5.ua.montessori.meet'], components: [{ '/': '/join/*' }] }],
+        },
+    };
+    app.get(['/.well-known/apple-app-site-association', '/apple-app-site-association'], (req, res) => {
+        res.status(200).json(appleAppSiteAssociation);
+    });
+
     // Montemeet: room profile (audio/layout presets) for the client
     app.get('/profile/:roomId', (req, res) => {
         const room = req.params.roomId;

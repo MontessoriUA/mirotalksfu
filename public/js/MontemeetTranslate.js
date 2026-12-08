@@ -22,7 +22,11 @@
 
 const MontemeetTranslate = (() => {
     const CHUNK_MS = 100;
-    const OUT_RATE = 24000; // перевод приходит в этой частоте
+    const OUT_RATE = 24000; // перевод приходит в этой частоте, если не попросить иначе
+    // Голос перевода полегче (записка моба ВЕБУ-08.12 §3): просим 16 кГц
+    // двоичным — вдвое меньше трафика. Старый сервер просьбу не поймёт и
+    // пришлёт как раньше — разбираем оба вида.
+    const VOICE_WANT = { voiceRate: 16000, voiceBin: true };
     // Оригинал на время перевода уводим почти в фон: на −12 дБ он ещё спорил с
     // переводом и мешал слушать (Иван, 24.11). −22 дБ — слышно, что человек
     // говорит, но слова не разбираются и не отвлекают.
@@ -550,17 +554,17 @@ const MontemeetTranslate = (() => {
     const SQUEEZE_LAG_S = 0.6; // отставание, с которого ужимаем
     const SQUEEZE_KEEP_S = 0.3; // длиннее паузу не оставляем
     const SQUEEZE_QUIET = 0.0056; // ≈ −45 дБ: ниже — тишина
-    const SQUEEZE_WIN = 240; // 10 мс при 24 кГц
     let quietTail = 0; // тишина в конце уже поставленного, сэмплов: пауза может идти через стык кусков
     let squeezedS = 0; // сколько секунд пауз выкинули за это включение
 
-    function squeezeGaps(f32, lagging) {
-        const keep = Math.round(SQUEEZE_KEEP_S * OUT_RATE);
+    function squeezeGaps(f32, lagging, rate = OUT_RATE) {
+        const keep = Math.round(SQUEEZE_KEEP_S * rate);
+        const win = Math.round(rate / 100); // 10 мс
         const out = lagging ? new Float32Array(f32.length) : null;
         let o = 0;
         let run = quietTail;
-        for (let i = 0; i < f32.length; i += SQUEEZE_WIN) {
-            const end = Math.min(i + SQUEEZE_WIN, f32.length);
+        for (let i = 0; i < f32.length; i += win) {
+            const end = Math.min(i + win, f32.length);
             let e = 0;
             for (let j = i; j < end; j++) e += f32[j] * f32[j];
             if (Math.sqrt(e / (end - i)) < SQUEEZE_QUIET) {
@@ -577,37 +581,47 @@ const MontemeetTranslate = (() => {
         }
         quietTail = run;
         if (!out || o === f32.length) return f32;
-        squeezedS += (f32.length - o) / OUT_RATE;
+        squeezedS += (f32.length - o) / rate;
         return out.subarray(0, o);
     }
 
-    function playPcm16(b64, from) {
+    // audio — base64 (как было) или двоичный (ArrayBuffer); rate — его частота
+    function playPcm16(audio, from, rate = OUT_RATE) {
         try {
             if (!playCtx || !playDest) {
                 // первый кусок приходит до того, как вывод готов: поднимаем и
                 // проигрываем следом, иначе потеряем начало фразы
-                ensureOutput().then(() => playPcm16(b64, from));
+                ensureOutput().then(() => playPcm16(audio, from, rate));
                 return;
             }
             if (playCtx.state !== 'running') playCtx.resume().catch(() => {});
 
-            const raw = atob(b64);
-            const n = raw.length >> 1;
-            if (!n) return;
-            const f32 = new Float32Array(n);
-            for (let i = 0; i < n; i++) {
-                const lo = raw.charCodeAt(i * 2);
-                const hi = raw.charCodeAt(i * 2 + 1);
-                let v = (hi << 8) | lo;
-                if (v >= 0x8000) v -= 0x10000;
-                f32[i] = v / 0x8000;
+            let f32;
+            if (typeof audio === 'string') {
+                const raw = atob(audio);
+                const n = raw.length >> 1;
+                if (!n) return;
+                f32 = new Float32Array(n);
+                for (let i = 0; i < n; i++) {
+                    const lo = raw.charCodeAt(i * 2);
+                    const hi = raw.charCodeAt(i * 2 + 1);
+                    let v = (hi << 8) | lo;
+                    if (v >= 0x8000) v -= 0x10000;
+                    f32[i] = v / 0x8000;
+                }
+            } else {
+                const bytes = audio instanceof ArrayBuffer ? audio : audio?.buffer;
+                if (!bytes || bytes.byteLength < 2) return;
+                const pcm16 = new Int16Array(bytes, audio.byteOffset || 0, Math.floor((audio.byteLength || bytes.byteLength) / 2));
+                f32 = new Float32Array(pcm16.length);
+                for (let i = 0; i < pcm16.length; i++) f32[i] = pcm16[i] / 0x8000;
             }
             // очередь пуста — паузе не с чем стыковаться
             if (playAt < playCtx.currentTime + 0.05) quietTail = 0;
             const nowMs = Date.now();
-            const pcm = squeezeGaps(f32, playAt - playCtx.currentTime > SQUEEZE_LAG_S);
+            const pcm = squeezeGaps(f32, playAt - playCtx.currentTime > SQUEEZE_LAG_S, rate);
             if (!pcm.length) return; // кусок был целиком лишней тишиной
-            const buf = playCtx.createBuffer(1, pcm.length, OUT_RATE);
+            const buf = playCtx.createBuffer(1, pcm.length, rate);
             buf.copyToChannel(pcm, 0);
 
             const src = playCtx.createBufferSource();
@@ -664,7 +678,7 @@ const MontemeetTranslate = (() => {
             lastChunkAt = nowMs;
             // громкость последних 20 мс куска — оборвётся ли он на звуке
             {
-                const k = Math.min(pcm.length, Math.round(OUT_RATE * 0.02));
+                const k = Math.min(pcm.length, Math.round(rate * 0.02));
                 let e = 0;
                 for (let i = pcm.length - k; i < pcm.length; i++) e += pcm[i] * pcm[i];
                 lastTailDb = 10 * Math.log10(e / Math.max(1, k) + 1e-12);
@@ -680,7 +694,7 @@ const MontemeetTranslate = (() => {
                 } catch {
                     /* часов вывода нет — берём грубую оценку */
                 }
-                const w = Math.round((OUT_RATE * LEAK_WIN_MS) / 1000);
+                const w = Math.round((rate * LEAK_WIN_MS) / 1000);
                 for (let i = 0, k = 0; i + w <= pcm.length; i += w, k++) {
                     let e = 0;
                     for (let j = i; j < i + w; j++) e += pcm[j] * pcm[j];
@@ -852,7 +866,7 @@ const MontemeetTranslate = (() => {
 
             if (on && d.lang && d.lang !== myLang) {
                 // уже переводим, но ведущий сменил язык — пересаживаемся
-                socket.emit('translateJoin', { lang: d.lang }, (r) => {
+                socket.emit('translateJoin', { lang: d.lang, ...VOICE_WANT }, (r) => {
                     if (r && r.ok) {
                         myLang = d.lang;
                         showToast(noticeFor(d.lang));
@@ -878,7 +892,7 @@ const MontemeetTranslate = (() => {
 
         socket.on('translateVoice', (d = {}) => {
             revealUi();
-            if (d.audio) playPcm16(d.audio, d.from);
+            if (d.audio) playPcm16(d.audio, d.from, Number(d.rate) || OUT_RATE);
         });
         // «Звук прежде всего» (решение Ивана 07.12): мой микрофон переводчику
         // доходит рывками — сервер снизил потолок моего видео и просит показ
@@ -1003,7 +1017,7 @@ const MontemeetTranslate = (() => {
 
         const ans = await new Promise((resolve) => {
             let done = false;
-            socket.emit('translateJoin', { lang }, (r) => {
+            socket.emit('translateJoin', { lang, ...VOICE_WANT }, (r) => {
                 done = true;
                 resolve(r || {});
             });
@@ -2251,7 +2265,7 @@ const MontemeetTranslate = (() => {
                 return;
             }
             // студент — свой язык; второй педагог — тоже только свой
-            socket.emit('translateJoin', { lang: sel.value }, (r) => {
+            socket.emit('translateJoin', { lang: sel.value, ...VOICE_WANT }, (r) => {
                 if (r && r.ok) {
                     myLang = sel.value;
                     note.textContent = 'перевод идёт';

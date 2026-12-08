@@ -125,7 +125,24 @@ try {
         const s = await open(pupilBrowser, 'PupilA');
         await s.evaluate(() => {
             window.__texts = [];
+            window.__voice = { n: 0, rate: {}, bin: 0, bytes: 0 };
+            window.__errs = [];
             rc.socket.on('translateText', (d) => window.__texts.push(d.text));
+            // голос перевода: в каком виде приходит (08.12: 16 кГц двоичным, если просили)
+            rc.socket.on('translateVoice', (d) => {
+                const v = window.__voice;
+                v.n++;
+                v.rate[d.rate || 'нет'] = (v.rate[d.rate || 'нет'] || 0) + 1;
+                if (d.audio instanceof ArrayBuffer) {
+                    v.bin++;
+                    v.bytes += d.audio.byteLength;
+                } else v.bytes += String(d.audio || '').length;
+            });
+            const orig = console.log;
+            console.log = (...a) => {
+                if (/не удалось проиграть/.test(a.join(' '))) window.__errs.push(a.join(' '));
+                return orig(...a);
+            };
         });
         await enableAll(t);
         await delay(25000);
@@ -134,7 +151,16 @@ try {
         r.соВременем = (await t.evaluate(() => window.__sent)).t;
         r.громкостьМаксДб = (await t.evaluate(() => window.__sent)).maxDb;
         r.переводСтуденту = (await s.evaluate(() => window.__texts.join(''))).slice(0, 120);
-        r.верно = r.ушлоДвоичным > 50 && r.ушлоBase64 === 0 && /[a-z]{3}/i.test(r.переводСтуденту);
+        r.голосСтуденту = await s.evaluate(() => window.__voice);
+        r.ошибкиВоспроизведения = await s.evaluate(() => window.__errs);
+        r.верно =
+            r.ушлоДвоичным > 50 &&
+            r.ушлоBase64 === 0 &&
+            /[a-z]{3}/i.test(r.переводСтуденту) &&
+            r.голосСтуденту.n > 10 &&
+            r.голосСтуденту.bin === r.голосСтуденту.n &&
+            r.голосСтуденту.rate['16000'] === r.голосСтуденту.n &&
+            r.ошибкиВоспроизведения.length === 0;
         if (!r.верно) console.log(log.replace(/\x1b\[[0-9;]*m/g, '').split('\n').filter((l) => /Translate|error|Error/.test(l)).slice(0, 25).join('\n'));
     } else {
         // у педагога — штатная пищалка: настоящий перевод не должен мешаться с поданным
