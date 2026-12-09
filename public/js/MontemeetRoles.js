@@ -1231,6 +1231,16 @@ const MontemeetRoles = (() => {
         if (!was) return;
         if (was.audio !== now.audio) await rebuildDeviceSelects('audio');
         if (was.video !== now.video) await rebuildDeviceSelects('video');
+        // Новое устройство подхватываем только в комнате. На экране входа человек
+        // выбирает устройства сам, а наша подсказка — всплывашка того же Swal, что
+        // и окно предпросмотра: она его закрывала, и вход вставал на пустом экране
+        // (Иван 09.12: Safari, второй вход в свою комнату — «мелькнул предпросмотр,
+        // пустой экран, «Звук: Динамики iMac»»). И список до разрешения на
+        // микрофон — без названий и id: первый полный после него — точка отсчёта,
+        // а не «всё подключили только что».
+        const inRoom = typeof rc !== 'undefined' && rc && rc.producerLabel && rc.producerLabel.size > 0;
+        if (!inRoom) return;
+        if (inWas && inWas.size === 0) return;
         // новые настоящие устройства — после пересборки списков, иначе их там нет
         const freshOf = (now, before) => new Set([...now].filter((id) => !before.has(id)));
         if (inWas) {
@@ -1255,6 +1265,37 @@ const MontemeetRoles = (() => {
     // пересоздалась). В комнате поля пересобираем сами, из одного перечня, без
     // захвата; на экране входа — как было: там кнопка «обновить» и есть просьба
     // перезапросить.
+    // Подсказки (userLog) не закрывают окна. Подсказка стока — всплывашка того же
+    // Swal, что и окно входа с предпросмотром, ввод имени, вопросы урока: Swal
+    // держит одно окно, и подсказка его закрывала. 09.12 так встал вход Ивана в
+    // свою комнату из Safari — «мелькнул предпросмотр, пустой экран, «Звук:
+    // Динамики iMac»», и дальше ничего. Пока открыто окно, подсказки ждут и
+    // показываются после него (последние три, не старше 20 с).
+    function deferToastsBehindModals() {
+        if (typeof userLog !== 'function' || userLog._mmDefer) return;
+        const stock = userLog;
+        const queue = [];
+        let timer = null;
+        const modalOpen = () => {
+            const el = document.querySelector('.swal2-popup:not(.swal2-toast)');
+            return !!el && el.getBoundingClientRect().width > 0;
+        };
+        const drain = () => {
+            if (modalOpen()) return;
+            clearInterval(timer);
+            timer = null;
+            const fresh = queue.splice(0).filter((q) => Date.now() - q.at < 20000).slice(-3);
+            fresh.forEach((q, i) => setTimeout(() => stock.apply(null, q.args), i * 1200));
+        };
+        const wrapped = function (...args) {
+            if (!modalOpen()) return stock.apply(this, args);
+            queue.push({ args, at: Date.now() });
+            if (!timer) timer = setInterval(drain, 500);
+        };
+        wrapped._mmDefer = true;
+        userLog = wrapped; // глобальная функция стока — подменяем на месте
+    }
+
     function tameStockDeviceRefresh() {
         if (typeof refreshMyAudioVideoDevices !== 'function' || refreshMyAudioVideoDevices._mm) return;
         const stock = refreshMyAudioVideoDevices;
@@ -1314,7 +1355,9 @@ const MontemeetRoles = (() => {
         // Перечитывание списка ничего не захватывает и разрешений не просит,
         // поэтому стоит дёшево; на скрытой вкладке не тратимся вовсе.
         keepDeviceChoice();
+        deferToastsBehindModals();
         setInterval(() => {
+            deferToastsBehindModals(); // обёртку перевода (MontemeetI18n) могли поставить позже — оборачиваем снова
             tameStockDeviceRefresh();
             keepDeviceChoice(); // поля появляются не сразу
             unlockInitSelects();
