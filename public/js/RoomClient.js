@@ -9446,8 +9446,88 @@ class RoomClient {
                 input.classList.add('mirotalk-hidden-file-input');
                 confirmButton.disabled = true;
 
+                // Montemeet: миниатюра выбранного файла (Иван, 09.12): фото — само фото,
+                // видео — первый кадр, PDF — первая страница, остальное — значок по типу.
+                const thumbBox = preview ? preview.querySelector('.mirotalk-file-preview-icon') : null;
+                const thumbDefault = thumbBox ? thumbBox.innerHTML : '';
+                let thumbUrl = null;
+                const clearThumb = () => {
+                    if (thumbUrl) URL.revokeObjectURL(thumbUrl);
+                    thumbUrl = null;
+                    if (thumbBox) {
+                        thumbBox.classList.remove('mm-thumb');
+                        thumbBox.innerHTML = thumbDefault;
+                    }
+                };
+                const showThumb = (file) => {
+                    clearThumb();
+                    if (!thumbBox || !file) return;
+                    const name = String(file.name || '').toLowerCase();
+                    const ext = (name.match(/\.([a-z0-9]{1,5})$/) || [])[1] || '';
+                    const type = String(file.type || '');
+                    const icon = (cls) => {
+                        thumbBox.classList.add('mm-thumb');
+                        thumbBox.innerHTML = `<i class="${cls}" style="font-size:26px"></i>${ext ? `<span class="mm-ext">${ext.toUpperCase()}</span>` : ''}`;
+                    };
+                    if (type.startsWith('image/') || /^(jpe?g|png|gif|webp|bmp|heic|svg)$/.test(ext)) {
+                        thumbUrl = URL.createObjectURL(file);
+                        const img = new Image();
+                        img.alt = '';
+                        img.onerror = () => icon('fas fa-file-image');
+                        img.src = thumbUrl;
+                        thumbBox.classList.add('mm-thumb');
+                        thumbBox.innerHTML = '';
+                        thumbBox.appendChild(img);
+                        return;
+                    }
+                    if (type.startsWith('video/')) {
+                        thumbUrl = URL.createObjectURL(file);
+                        const v = document.createElement('video');
+                        v.muted = true;
+                        v.playsInline = true;
+                        v.preload = 'metadata';
+                        v.src = thumbUrl + '#t=0.1';
+                        thumbBox.classList.add('mm-thumb');
+                        thumbBox.innerHTML = '';
+                        thumbBox.appendChild(v);
+                        return;
+                    }
+                    const pdfjs = window['pdfjs-dist/build/pdf'];
+                    if ((type === 'application/pdf' || ext === 'pdf') && pdfjs) {
+                        icon('fas fa-file-pdf');
+                        file.arrayBuffer()
+                            .then((data) => pdfjs.getDocument({ data }).promise)
+                            .then((pdf) => pdf.getPage(1))
+                            .then((page) => {
+                                const vp = page.getViewport({ scale: 1 });
+                                const scale = 128 / Math.max(vp.width, vp.height);
+                                const v2 = page.getViewport({ scale });
+                                const c = document.createElement('canvas');
+                                c.width = Math.round(v2.width);
+                                c.height = Math.round(v2.height);
+                                return page.render({ canvasContext: c.getContext('2d'), viewport: v2 }).promise.then(() => c);
+                            })
+                            .then((c) => {
+                                if (selectedFile !== file) return; // успели выбрать другой
+                                thumbBox.innerHTML = '';
+                                c.style.background = '#fff';
+                                thumbBox.appendChild(c);
+                            })
+                            .catch(() => {});
+                        return;
+                    }
+                    if (type.startsWith('audio/')) return icon('fas fa-file-audio');
+                    if (/^(docx?|odt|rtf|pages)$/.test(ext)) return icon('fas fa-file-word');
+                    if (/^(xlsx?|ods|csv|numbers)$/.test(ext)) return icon('fas fa-file-excel');
+                    if (/^(pptx?|odp|key)$/.test(ext)) return icon('fas fa-file-powerpoint');
+                    if (/^(zip|rar|7z|tar|gz)$/.test(ext)) return icon('fas fa-file-archive');
+                    if (/^(txt|md)$/.test(ext)) return icon('fas fa-file-lines');
+                    return icon('fas fa-file');
+                };
+
                 const resetSelection = () => {
                     selectedFile = null;
+                    clearThumb();
                     input.value = '';
                     preview.hidden = true;
                     dropzone.classList.remove('has-file', 'is-dragover');
@@ -9472,6 +9552,7 @@ class RoomClient {
                     }
 
                     selectedFile = file;
+                    showThumb(file);
                     fileName.textContent = file.name;
                     fileDetails.textContent = `${this.bytesToSize(file.size)}${file.type ? ` • ${file.type}` : ''}`;
                     preview.hidden = false;

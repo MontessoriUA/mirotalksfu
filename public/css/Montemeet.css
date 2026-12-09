@@ -678,35 +678,37 @@ body.montemeet-strip.montemeet-pinned #videoMediaContainer .Camera {
 
 /*
  * Сенсорные устройства без мыши (body.montemeet-touch ставит MontemeetRoles):
- * панель кнопок всегда на виду (Иван, 01.12) и в том же порядке, что у
+ * панель кнопок всегда на виду (Иван, 01.12). Порядок — на всех устройствах,
+ * и на компьютере тоже (Иван, 09.12: «кнопку показа экрана сдвинуть правее,
+ * порядок как в мобе»), — тот же, что у
  * приложения (записка моба ВЕБУ-ПЛАНШЕТ §6, решение Ивана 30.11): микрофон,
  * камера, переключение камеры, чат, участники, файл, показ экрана, вид,
  * настройки со стрелкой, выход — последним. Звук компьютера (его в
  * приложении нет) — рядом с показом экрана, с которым он и связан.
  */
-body.montemeet-touch #bottomButtons > #startAudioSplit { order: 1; }
-body.montemeet-touch #bottomButtons > #startVideoSplit { order: 2; }
-body.montemeet-touch #bottomButtons > #swapCameraButton { order: 3; }
-body.montemeet-touch #bottomButtons > #chatButton { order: 4; }
-body.montemeet-touch #bottomButtons > #participantsButton { order: 5; }
-body.montemeet-touch #bottomButtons > #raiseHandButton,
-body.montemeet-touch #bottomButtons > #lowerHandButton { order: 6; }
-body.montemeet-touch #bottomButtons > #montemeetFileShareBtn { order: 7; }
-body.montemeet-touch #bottomButtons > #startScreenButton,
-body.montemeet-touch #bottomButtons > #stopScreenButton { order: 8; }
-body.montemeet-touch #bottomButtons > #montemeetPcSoundBtn { order: 9; }
-body.montemeet-touch #bottomButtons > #montemeetSpeakerViewBtn { order: 10; }
-body.montemeet-touch #bottomButtons > #settingsSplit { order: 11; }
-body.montemeet-touch #bottomButtons > #exitDropdown { order: 12; }
+#bottomButtons > #startAudioSplit { order: 1; }
+#bottomButtons > #startVideoSplit { order: 2; }
+#bottomButtons > #swapCameraButton { order: 3; }
+#bottomButtons > #chatButton { order: 4; }
+#bottomButtons > #participantsButton { order: 5; }
+#bottomButtons > #raiseHandButton,
+#bottomButtons > #lowerHandButton { order: 6; }
+#bottomButtons > #montemeetFileShareBtn { order: 7; }
+#bottomButtons > #startScreenButton,
+#bottomButtons > #stopScreenButton { order: 8; }
+#bottomButtons > #montemeetPcSoundBtn { order: 9; }
+#bottomButtons > #montemeetSpeakerViewBtn { order: 10; }
+#bottomButtons > #settingsSplit { order: 11; }
+#bottomButtons > #exitDropdown { order: 12; }
 /* доска — отдельной кнопкой у педагога ИЗО, языков и школы, рядом с файлом
    (Иван, 07.12); в меню у стрелки её тогда нет */
-body.montemeet-touch #bottomButtons > #montemeetWhiteboardBtn { order: 7; }
+#bottomButtons > #montemeetWhiteboardBtn { order: 7; }
 body.montemeet-wb-bar #settingsExtraMenu #whiteboardButton {
     display: none !important;
 }
 /* заставка зала на концерте — после участников, как у приложения (Иван, 01.12);
    рука у нас скрыта везде, её место свободно */
-body.montemeet-touch #bottomButtons > #montemeetSplashBtn { order: 6; }
+#bottomButtons > #montemeetSplashBtn { order: 6; }
 
 /* Показ экрана на телефонах и планшетах (iOS, iPadOS, Android) браузер не
    умеет — кнопка была бы мёртвой (аудит панели 01.12; класс ставит
@@ -737,7 +739,7 @@ body.montemeet-phone-bar #bottomButtons {
     flex-wrap: nowrap !important;
     justify-content: center !important;
 }
-body.montemeet-touch #bottomButtons > #montemeetMoreBtn { order: 11; }
+#bottomButtons > #montemeetMoreBtn { order: 11; }
 #montemeetMoreBtn {
     position: relative;
 }
@@ -917,4 +919,84 @@ body.montemeet-fit-big #videoMediaContainer [focus-mode] video {
     align-items: center;
     justify-content: space-between;
     margin-top: 12px;
+}
+
+/* ---------- 09.12: панель, окна, чат, доска ----------
+
+   Кнопки панели мигали прозрачными, когда уводишь курсор: у стока переход
+   «transition: all», а фон при наведении — градиент темы; градиент с цветом
+   браузер плавно не смешивает, и на время перехода фона нет вовсе (Иван).
+   Плавными оставляем увеличение, тень и цвет — фон меняется сразу. */
+#bottomButtons button {
+    transition: transform 0.2s ease, box-shadow 0.2s ease, color 0.2s ease !important;
+}
+
+/* «Нажатые» кнопки: у стока только чат и участники; доска, настройки, поднятая
+   рука, звук компьютера — так же (Иван, 09.12; класс ставит MontemeetRoles). */
+#bottomButtons button.is-active {
+    background: color-mix(in srgb, var(--dd-color, #4678f9) 14%, transparent) !important;
+    box-shadow: inset 0 0 0 1px var(--dd-color, #4678f9);
+    color: var(--dd-color, #4678f9);
+}
+#bottomButtons button.is-active i {
+    color: var(--dd-color, #4678f9) !important;
+}
+#bottomButtons button.is-active:hover {
+    background: color-mix(in srgb, var(--dd-color, #4678f9) 22%, transparent) !important;
+}
+
+/* Окна — сразу, без проявления за секунду (настройки, доска, чат, опросы,
+   редактор, зал ожидания…; Иван, 09.12). Панель кнопок — так же, с 08.2026. */
+.fadein {
+    animation: none !important;
+    -webkit-animation: none !important;
+    opacity: 1 !important;
+}
+
+/* Пузыри чата — без стеклянного размытия и без подскока при наведении. Safari
+   с размытием фона и transform в прокручиваемом списке рисует слой со сдвигом:
+   пузырь оставался пустой рамкой, а текст «File receive…» висел отдельным
+   стеклом поверх чата (Иван, 09.12, файл с iPad, после «Отмена»). */
+.chat .chat-history .message {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    transition: none !important;
+}
+.chat .chat-history .message:hover {
+    transform: none !important;
+}
+
+/* Доска — тёмно-синяя, как в приложении (montemeet-app boardHtml.ts), при любой
+   теме оформления; цвет, выбранный педагогом, ложится на сам холст. */
+#whiteboard {
+    background: linear-gradient(135deg, #0e0e14, #1e1e28) !important;
+}
+
+/* Миниатюра выбранного файла в окне отправки (Иван, 09.12) */
+.mirotalk-file-preview-icon.mm-thumb {
+    width: 64px;
+    height: 64px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.06);
+}
+.mirotalk-file-preview-icon.mm-thumb img,
+.mirotalk-file-preview-icon.mm-thumb canvas,
+.mirotalk-file-preview-icon.mm-thumb video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.mirotalk-file-preview-icon .mm-ext {
+    position: absolute;
+    bottom: 3px;
+    left: 0;
+    right: 0;
+    font-size: 9px;
+    font-weight: 700;
+    text-align: center;
+    letter-spacing: 0.04em;
+}
+.mirotalk-file-preview-icon {
+    position: relative;
 }

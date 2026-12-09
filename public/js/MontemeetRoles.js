@@ -1296,6 +1296,98 @@ const MontemeetRoles = (() => {
         userLog = wrapped; // глобальная функция стока — подменяем на месте
     }
 
+    // ---------- доска: у всех сразу, закрывает педагог (Иван, 09.12) ----------
+    //
+    // Сток рассылает закрытие доски, а открытие — нет: у остальных она
+    // появлялась только с первым штрихом (приём холста открывает её сам).
+    // Теперь ведущий открыл — холст тут же уходит всем, и у них она открывается;
+    // закрыл любым способом (крестиком или кнопкой) — закрывается у всех.
+    // Доску, которую открыл педагог, студент не закрывает: крестик у него
+    // спрятан, а кнопкой — ничего. Вошедшему позже, пока доска открыта, холст
+    // отправляем сами.
+    let wbRemote = false; // открыта у меня потому, что её открыл педагог
+    let wbTeacherClosing = false;
+    let wbPeers = 0;
+    const wbPresenter = () => typeof isPresenter !== 'undefined' && !!isPresenter;
+    function wrapWhiteboard() {
+        if (typeof toggleWhiteboard !== 'function' || toggleWhiteboard._mm) return;
+        const stockToggle = toggleWhiteboard;
+        const wrapped = function () {
+            if (typeof wbIsOpen !== 'undefined' && wbIsOpen && wbRemote && !wbPresenter() && !wbTeacherClosing) {
+                if (typeof userLog === 'function') userLog('info', mmT('Доску закроет педагог'), 'top-end', 3000);
+                return;
+            }
+            const was = wbIsOpen;
+            stockToggle();
+            if (wbPresenter() && was !== wbIsOpen) {
+                try {
+                    if (wbIsOpen) wbCanvasToJson();
+                    else if (typeof whiteboardAction === 'function') whiteboardAction(getWhiteboardAction('close'));
+                } catch (e) {
+                    /* клиента ещё нет — некому рассылать */
+                }
+            }
+            if (!wbIsOpen) wbRemote = false;
+        };
+        wrapped._mm = true;
+        toggleWhiteboard = wrapped; // глобальная функция стока — подменяем на месте
+        if (typeof JsonToWbCanvas === 'function' && !JsonToWbCanvas._mm) {
+            const stockJson = JsonToWbCanvas;
+            const json = function (...a) {
+                const was = typeof wbIsOpen !== 'undefined' && wbIsOpen;
+                const r = stockJson.apply(this, a);
+                if (!was && wbIsOpen && !wbPresenter()) wbRemote = true;
+                return r;
+            };
+            json._mm = true;
+            JsonToWbCanvas = json;
+        }
+        if (typeof whiteboardAction === 'function' && !whiteboardAction._mm) {
+            const stockAction = whiteboardAction;
+            const action = function (data, emit = true) {
+                // закрытие от педагога — его и закрывающая кнопка студента не держит
+                if (!emit && data?.action === 'close') wbTeacherClosing = true;
+                try {
+                    return stockAction.call(this, data, emit);
+                } finally {
+                    wbTeacherClosing = false;
+                }
+            };
+            action._mm = true;
+            whiteboardAction = action;
+        }
+    }
+    // «Нажатые» кнопки панели и всё, что зависит от того, открыта ли доска
+    function syncPressedButtons() {
+        const open = typeof wbIsOpen !== 'undefined' && !!wbIsOpen;
+        for (const id of ['montemeetWhiteboardBtn', 'whiteboardButton']) {
+            document.getElementById(id)?.classList.toggle('is-active', open);
+        }
+        const r = typeof rc !== 'undefined' ? rc : null;
+        document.getElementById('settingsButton')?.classList.toggle('is-active', !!r?.isMySettingsOpen);
+        document.getElementById('lowerHandButton')?.classList.add('is-active'); // видна — значит, рука поднята
+        const pc = document.getElementById('montemeetPcSoundBtn');
+        if (pc) pc.classList.toggle('is-active', pc.classList.contains('montemeet-on'));
+        // крестик доски студенту, когда её открыл педагог, не нужен
+        const close = document.getElementById('whiteboardCloseBtn');
+        if (close) close.style.display = open && wbRemote && !wbPresenter() ? 'none' : '';
+        // вошёл кто-то, пока доска у ведущего открыта, — холст ему (и всем) ещё раз
+        const count = typeof participantsCount !== 'undefined' ? Number(participantsCount) || 0 : 0;
+        if (open && wbPresenter()) {
+            const n = count;
+            if (n > wbPeers) {
+                try {
+                    wbCanvasToJson();
+                } catch (e) {
+                    /* не вышло — со следующим штрихом дойдёт */
+                }
+            }
+            wbPeers = n;
+        } else if (!open) {
+            wbPeers = count;
+        }
+    }
+
     function tameStockDeviceRefresh() {
         if (typeof refreshMyAudioVideoDevices !== 'function' || refreshMyAudioVideoDevices._mm) return;
         const stock = refreshMyAudioVideoDevices;
@@ -1356,6 +1448,10 @@ const MontemeetRoles = (() => {
         // поэтому стоит дёшево; на скрытой вкладке не тратимся вовсе.
         keepDeviceChoice();
         deferToastsBehindModals();
+        setInterval(() => {
+            wrapWhiteboard();
+            syncPressedButtons();
+        }, 400);
         setInterval(() => {
             deferToastsBehindModals(); // обёртку перевода (MontemeetI18n) могли поставить позже — оборачиваем снова
             tameStockDeviceRefresh();
