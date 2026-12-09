@@ -38,6 +38,7 @@ const fs = require('fs');
 const path = require('path');
 const { WebSocket } = require('ws');
 const montemeetProfiles = require('./MontemeetProfiles'); // голос перевода по полу педагога
+const { TempoPacer } = require('./MontemeetTempo'); // подвижный темп голоса перевода (09.12)
 
 const list = (v) =>
     String(v || '')
@@ -530,6 +531,12 @@ const TURN = () => {
 // самого педагога. Пользы от него в нашей схеме нет. TRANSLATE_INTERRUPT=true —
 // вернуть.
 const INTERRUPT = () => String(process.env.TRANSLATE_INTERRUPT || '').trim() === 'true';
+// Подвижный темп (записка моба ВЕБУ-09.12 §2.3, решение Ивана 09.12): у поставщика
+// просим 1,0 (голос почти без дыр), ускоряем сами до 1,2 без смены высоты, пока голос
+// идёт с запасом (MontemeetTempo.js). TRANSLATE_TEMPO=adaptive — включить; по
+// умолчанию выключено: как было, 1,15 у поставщика. Включать — после прогонов на стенде
+// и прослушивания (Иван).
+const TEMPO = () => String(process.env.TRANSLATE_TEMPO || '').trim() === 'adaptive';
 const SPEECH_RATE = () => {
     const v = Number(process.env.TRANSLATE_SPEECH_RATE || 1.15);
     return Number.isFinite(v) && v >= 0.5 && v <= 2 ? v : 1.15;
@@ -633,6 +640,8 @@ class Session {
         this.onWords = onWords; // любые распознанные слова — речь, а не инструмент
         this.onScript = onScript; // сменилась письменность речи: (говорит ли на языке слушателя)
         this.level = makeLeveler();
+        // подвижный темп: выход растяжки — в onVoice с временем прихода исходного куска
+        this.pacer = TEMPO() && !textOnly ? new TempoPacer((buf, at) => this.onVoice?.(buf.toString('base64'), at)) : null;
         this.heardInTurn = false;
 
         this.ws = null;
@@ -675,6 +684,8 @@ class Session {
             };
             if (this.textOnly) {
                 // голоса нет — ни скорости, ни выбора голоса не нужно
+            } else if (TEMPO()) {
+                // подвижный темп: поставщику — естественная скорость, ускоряем сами
             } else if (SPEECH_RATE() !== 1) session.speech_rate = SPEECH_RATE();
             if (this.textOnly) {
                 // см. выше
@@ -796,7 +807,14 @@ class Session {
                     if (m.delta && !this.sameAsTarget()) this.onText?.('translated', m.delta);
                     break;
                 case 'response.audio.delta':
-                    if (m.delta && !this.sameAsTarget()) this.onVoice?.(this.level(m.delta));
+                    if (m.delta && !this.sameAsTarget()) {
+                        // at — когда кусок пришёл от поставщика (записка моба 09.12 §2.1):
+                        // по промежуткам at клиент отличит дыру у поставщика от дыры в пути
+                        const at = Date.now();
+                        const leveled = this.level(m.delta);
+                        if (this.pacer) this.pacer.push(Buffer.from(leveled, 'base64'), at);
+                        else this.onVoice?.(leveled, at);
+                    }
                     break;
                 case 'error':
                     this.log?.warn('[Translate] ошибка сессии', {
@@ -865,6 +883,19 @@ class Session {
     stop() {
         if (this.closed) return;
         this.closed = true;
+        if (this.pacer) {
+            this.pacer.stop();
+            const st = this.pacer.stats;
+            if (st.inS > 0) {
+                this.log?.info('[Translate] подвижный темп', {
+                    room: this.roomId,
+                    'голос, с': Math.round(st.inS * 10) / 10,
+                    'после растяжки, с': Math.round(st.outS * 10) / 10,
+                    'темп наибольший': Math.round(st.alphaMax * 100) / 100,
+                    'процессор, мс': Math.round(st.cpuMs),
+                });
+            }
+        }
         clearTimeout(this.readyTimer);
         const ws = this.ws;
         this.ws = null;
@@ -1282,7 +1313,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     ).join(', ') || 'нет',
                     ход: TURN(),
                     перебивание: INTERRUPT() ? 'да' : 'нет',
-                    скорость: SPEECH_RATE(),
+                    скорость: TEMPO() ? 'подвижная 1,0–1,2' : SPEECH_RATE(),
                 });
                 tone.opened();
                 let down16 = new Down16(); // голос этой сессии в 16 кГц — для тех, кто просил
@@ -1351,7 +1382,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                             }
                         }
                     },
-                    onVoice: (b64) => {
+                    onVoice: (b64, at) => {
                         // Голос — ведущим, а от ведущего — всем: студенту
                         // студента только текст, даже если сессия голосовая
                         // ради педагога того же языка.
@@ -1374,7 +1405,7 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                             let audio;
                             if (f.rate === 16000) audio = f.bin ? raw16 : (made.b64_16 ||= raw16.toString('base64'));
                             else audio = f.bin ? raw24() : b64;
-                            io.to(id).emit('translateVoice', { from: peerName, audio, rate: f.rate });
+                            io.to(id).emit('translateVoice', { from: peerName, audio, rate: f.rate, at });
                         }
                     },
                     onFail: (reason) => {
