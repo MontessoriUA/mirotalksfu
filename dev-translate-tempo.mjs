@@ -156,19 +156,41 @@ const tailDb = (buf) => {
     for (let i = n - k; i < n; i++) e += (buf.readInt16LE(i * 2) / 32768) ** 2;
     return 10 * Math.log10(e / Math.max(1, k) + 1e-12);
 };
-function playback(chunks, jitterMs) {
+// squeeze — как клиент (public/js/MontemeetTranslate.js squeezeGaps): когда очередь впереди больше чем на
+// 0,6 с, паузы тише −45 дБ длиннее 0,3 с ужимаются до 0,3 с
+function playback(chunks, jitterMs, squeeze = false) {
     let playEnd = 0;
     let holes = 0;
     let anyUnder = 0;
     let prevTail = -120;
+    let quiet = 0; // тишина в конце поставленного, отсчётов
     for (const c of chunks) {
+        let ms = c.ms;
+        if (playEnd < c.at + 50) quiet = 0;
+        if (squeeze && playEnd - c.at > 600) {
+            const rate = c.rate;
+            const win = Math.round(rate / 100);
+            const keep = Math.round(0.3 * rate);
+            const n = c.buf.length >> 1;
+            let dropped = 0;
+            for (let i = 0; i < n; i += win) {
+                const end = Math.min(i + win, n);
+                let e = 0;
+                for (let j = i; j < end; j++) e += (c.buf.readInt16LE(j * 2) / 32768) ** 2;
+                if (Math.sqrt(e / (end - i)) < 0.0056) {
+                    if (quiet >= keep) dropped += end - i;
+                    quiet += end - i;
+                } else quiet = 0;
+            }
+            ms -= (dropped / rate) * 1000;
+        }
         if (playEnd < c.at + 50) {
             if (playEnd > 0) {
                 anyUnder++;
                 if (prevTail > -35) holes++;
             }
-            playEnd = c.at + jitterMs + c.ms;
-        } else playEnd += c.ms;
+            playEnd = c.at + jitterMs + ms;
+        } else playEnd += ms;
         prevTail = c.tail;
     }
     return { holes, anyUnder, playEnd };
@@ -219,9 +241,11 @@ for (const mode of MODES) {
                         .filter((e) => e.name === 'translateVoice' && e.data?.audio)
                         .map((e) => {
                             const buf = Buffer.from(e.data.audio, 'base64');
-                            return { at: e.at, ms: (buf.length / 2 / (e.data.rate || 24000)) * 1000, tail: tailDb(buf), buf };
+                            const rate = e.data.rate || 24000;
+                            return { at: e.at, ms: (buf.length / 2 / rate) * 1000, tail: tailDb(buf), buf, rate };
                         });
                     const p120 = playback(chunks, 120);
+                    const sq = playback(chunks, 120, true);
                     let need = null;
                     for (let j = 0; j <= 4000; j += 50) {
                         if (playback(chunks, j).holes === 0) {
@@ -239,6 +263,8 @@ for (const mode of MODES) {
                         провалы120: p120.anyUnder,
                         нуженЗапас: need === null ? '>4' : need / 1000,
                         отставание: Math.round((p120.playEnd - speechEnd) / 100) / 10,
+                        отставаниеСжатие: Math.round((sq.playEnd - speechEnd) / 100) / 10,
+                        обрывыСжатие: sq.holes,
                         голосС: Math.round(voiceS * 10) / 10,
                         речьС: Math.round((pcm.length / 32000) * 10) / 10,
                     };
@@ -275,5 +301,9 @@ for (const r of rows) {
 }
 for (const [k, g] of groups) {
     const list = (f) => g.map((r) => r[f]).join(' / ');
-    console.log(`${k}: обрывы120 ${list('обрывы120')} | нужен запас ${list('нуженЗапас')} с | отставание ${list('отставание')} с | голос ${list('голосС')} с из ${g[0].речьС}`);
+    const avg = (f) => (g.reduce((a, r) => a + (+r[f] || 0), 0) / g.length).toFixed(1);
+    console.log(
+        `${k}: обрывы120 ${list('обрывы120')} | нужен запас ${list('нуженЗапас')} с | отставание ${list('отставание')} (ср. ${avg('отставание')}) с | ` +
+            `со сжатием пауз ${list('отставаниеСжатие')} (ср. ${avg('отставаниеСжатие')}) с, обрывы ${list('обрывыСжатие')} | голос ${list('голосС')} с из ${g[0].речьС}`
+    );
 }
