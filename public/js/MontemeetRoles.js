@@ -1758,11 +1758,70 @@ const MontemeetRoles = (() => {
         }, 1500);
     }
 
+    // ---------- вход студента через Google (кабинет студента, записка моба 10.12) ----------
+    //
+    // Студенту, пришедшему по ссылке прямо в урок, — кнопка быстрого входа: заход
+    // запишется в его историю посещений («Мои уроки» и «История» в кабинете
+    // студента и в приложении). Вход — переходом к Google и обратно на эту же
+    // страницу (кабинет, /mm/signin): сокет урока подключается при загрузке, и
+    // аккаунт он должен нести уже с первого подключения. Включает кабинет
+    // (реестр, studentSignIn). Педагогу, которого кабинет узнал, кнопка не нужна.
+    let teacherHere = false;
+
+    // имя аккаунта: кабинет кладёт его в читаемую куку рядом с сессией (прав не даёт)
+    function studentAccount() {
+        const m = /(?:^|;\s*)mm_acct=([^;]*)/.exec(document.cookie);
+        if (!m) return null;
+        try {
+            return JSON.parse(decodeURIComponent(m[1])) || {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function addStudentSignIn() {
+        if (teacherHere || typeof MontemeetProfile === 'undefined' || !MontemeetProfile.get()?.studentSignIn) return;
+        const actions = document.querySelector('.swal2-actions');
+        const input = nameInput();
+        if (!actions || !input || document.getElementById('montemeetStudentSignIn')) return;
+        const back = location.pathname + location.search;
+        const acc = studentAccount();
+        if (acc) {
+            // вошёл: имя аккаунта — подсказкой в пустое поле (на уроке оно своё:
+            // под родительским аккаунтом бывают разные дети), и строка «вы вошли»
+            if (!input.value && acc.n) fillName(acc.n);
+            const line = document.createElement('div');
+            line.id = 'montemeetStudentSignIn';
+            line.className = 'montemeet-student-line';
+            const who = document.createElement('span');
+            who.textContent = mmT('Вы вошли через Google') + (acc.n ? ': ' + acc.n : '');
+            const out = document.createElement('a');
+            out.href = '/mm/signout?back=' + encodeURIComponent(back);
+            out.textContent = mmT('Выйти из аккаунта');
+            line.append(who, ' · ', out);
+            input.insertAdjacentElement('afterend', line);
+            return;
+        }
+        const btn = document.createElement('button');
+        btn.id = 'montemeetStudentSignIn';
+        btn.type = 'button';
+        btn.className = 'swal2-styled montemeet-signin';
+        btn.innerHTML = GOOGLE_ICON + '<span></span>';
+        btn.querySelector('span').textContent = mmT('Войти через Google');
+        btn.addEventListener('click', () => {
+            btn.disabled = true;
+            location.href = '/mm/signin?back=' + encodeURIComponent(back);
+        });
+        // слева от «Присоединиться», как кнопка входа педагога (Иван, 2026-08-11)
+        actions.insertBefore(btn, actions.firstChild);
+    }
+
     // экран входа появляется не сразу — ловим его на общем проходе
     async function offerTeacherSignIn() {
         if (!nameInput()) return;
         if (whoamiAsked) {
             addSignInButton();
+            addStudentSignIn();
             return;
         }
         whoamiAsked = true;
@@ -1770,10 +1829,13 @@ const MontemeetRoles = (() => {
         if (!nameInput()) return;
         // уже вошёл: имя подставим, а нажать «войти» человек решит сам
         if (who?.signedIn && who.name) {
+            teacherHere = !!who.teacher;
             fillName(who.name);
+            addStudentSignIn();
             return;
         }
         addSignInButton();
+        addStudentSignIn();
     }
 
     // перехваты, которые обязаны существовать ДО входа в комнату

@@ -60,6 +60,7 @@ function forRoom(roomId) {
         roomOverrides = {},
         devicePriority = null,
         googleClientId = null,
+        studentSignIn = false,
         style = null,
         lessonPolicies = {},
     } = load() || {};
@@ -79,6 +80,8 @@ function forRoom(roomId) {
         overrides: has(roomOverrides, roomId) ? roomOverrides[roomId] : null,
         devicePriority, // installation-wide (e.g. SplitCam on school computers)
         googleClientId: googleClientId || null, // One Tap name prefill (optional)
+        // вход через Google на предпросмотре — кабинет студента (10.12); включает кабинет
+        studentSignIn: !!studentSignIn,
         style: style || null, // conference appearance, forced identically on everyone
         // Запись урока. Остальные политики школы применяются на сервере флагами
         // модератора, а этой соответствующего флага в стоке нет — поэтому её

@@ -631,6 +631,18 @@ body.montemeet-strip.montemeet-pinned #videoMediaContainer .Camera {
 .montemeet-signin:hover {
     background: #fff !important;
 }
+/* «Вы вошли через Google · Выйти» под полем имени (кабинет студента, 10.12) */
+.montemeet-student-line {
+    margin: 6px 0 0;
+    font-size: 0.85em;
+    color: #c9d1d9;
+    text-align: center;
+}
+.montemeet-student-line a {
+    color: #8fd19e;
+    text-decoration: none;
+    font-weight: 600;
+}
 /* родная кнопка окна входа — той же жирности, что наша (Иван, 2026-08-11) */
 .init-modal-size .swal2-confirm {
     font-weight: 700 !important;

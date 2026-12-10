@@ -23,6 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const profiles = require('./MontemeetProfiles');
 const turn = require('./MontemeetTurn');
+const account = require('./MontemeetAccount');
 
 const DIR =
     process.env.MONTEMEET_EVENTS_DIR ||
@@ -300,6 +301,8 @@ function logJoin(socket, data, at) {
             net: maskIp(socketIp(socket)),
             sid: short(socket.id),
             uuid: short(info.peer_uuid),
+            // вошёл через Google (кабинет студента): посещение записано на аккаунт
+            acct: peer && account.fromSocket(socket) ? true : undefined,
         },
         at
     );

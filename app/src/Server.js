@@ -102,6 +102,7 @@ const HtmlInjector = require('./HtmlInjector');
 const montemeetProfiles = require('./MontemeetProfiles');
 const montemeetJournal = require('./MontemeetJournal');
 const montemeetEvents = require('./MontemeetEvents');
+const montemeetVisits = require('./MontemeetVisits'); // Montemeet: посещения по аккаунту (кабинет студента, 10.12)
 const montemeetTranslate = require('./MontemeetTranslate'); // Montemeet: синхронный перевод голосом
 const montemeetRoomPeek = require('./MontemeetRoomPeek'); // Montemeet: сколько людей в комнате до входа
 const montemeetVoiceClone = require('./MontemeetVoiceClone'); // Montemeet: голос педагога, созданный заранее
@@ -566,6 +567,7 @@ const roomList = new Map(); // All Rooms
 
 montemeetJournal.start(roomList, log); // Montemeet: session journal poller
 montemeetEvents.start({ io, roomList, log }); // Montemeet: room events (who joined, sent, heard)
+montemeetVisits.start({ io, roomList, log }); // Montemeet: visits of signed-in students (student cabinet)
 // Montemeet: лимит сессии (07.12) — один в комнате дольше часа и сессия дольше 12 часов
 const { SessionLimit } = require('./MontemeetSessionLimit');
 const montemeetSessionLimit = new SessionLimit({ io, roomList, log, note: montemeetEvents.note });
@@ -2015,6 +2017,31 @@ function startServer() {
                 days: Number(req.query.days) || 30,
             }),
         });
+    });
+
+    // Montemeet: посещения аккаунта для кабинета студента, ?account=<метка>&days=N
+    // (auth like /meetings). Почты здесь нет — кабинет передаёт метку аккаунта.
+    app.get(restApi.basePath + '/montemeet/visits', (req, res) => {
+        const { host, authorization } = req.headers;
+        const api = new ServerApi(host, authorization);
+        if (!api.isAuthorized()) {
+            return res.status(403).json({ error: 'Unauthorized!' });
+        }
+        res.json({
+            visits: montemeetVisits.read(String(req.query.account || ''), { days: Number(req.query.days) || 0 }),
+        });
+    });
+
+    // Montemeet: забыть аккаунт (удаление в кабинете студента), ?account=<метка>
+    app.delete(restApi.basePath + '/montemeet/visits', (req, res) => {
+        const { host, authorization } = req.headers;
+        const api = new ServerApi(host, authorization);
+        if (!api.isAuthorized()) {
+            return res.status(403).json({ error: 'Unauthorized!' });
+        }
+        const removed = montemeetVisits.forget(String(req.query.account || ''));
+        if (removed < 0) return res.status(400).json({ error: 'bad account' });
+        res.json({ removed });
     });
 
     // Montemeet: per-day journal aggregates (auth like /meetings)
