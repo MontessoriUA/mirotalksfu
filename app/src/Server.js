@@ -1352,13 +1352,14 @@ function startServer() {
         }
 
         // Montemeet: комнаты только «наши» (11.12). Ссылка с заглавными — к своей
-        // комнате строчными; незнакомая комната — «урок не найден» сразу, до камеры
+        // комнате строчными (и подписанной тестовой — иначе вышла бы отдельная
+        // комната с заглавными); незнакомая комната — «урок не найден» сразу, до камеры
+        const lowerId = roomId.toLowerCase();
+        if (lowerId !== roomId && !roomList.has(roomId) && montemeetProfiles.roomAccess(lowerId).known) {
+            const qs = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+            return res.redirect('/join/' + encodeURIComponent(lowerId) + qs);
+        }
         if (!roomList.has(roomId) && !montemeetProfiles.roomAccess(roomId).allowed) {
-            const lower = roomId.toLowerCase();
-            if (lower !== roomId && montemeetProfiles.roomAccess(lower).known) {
-                const qs = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
-                return res.redirect('/join/' + encodeURIComponent(lower) + qs);
-            }
             log.warn('/join/:roomId - Montemeet: unknown room', { roomId });
             return res.status(404).type('html').send(montemeetUnknownRoom.page(req));
         }

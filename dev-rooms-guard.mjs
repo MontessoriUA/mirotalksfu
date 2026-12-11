@@ -96,6 +96,8 @@ try {
     registry({ prefixes: [] });
     await delay(300);
     r.подписанная200 = (await get('/join/lev-store-545f68889163')).status === 200;
+    const signedUpper = await get('/join/LEV-STORE-545F68889163?notify=0');
+    r.подписаннаяЗаглавныеКСтрочным = signedUpper.status === 302 && signedUpper.location === '/join/lev-store-545f68889163?notify=0';
     r.безПодписи404 = (await get('/join/lev-store')).status === 404 && (await get('/join/lev-store-545f68889164')).status === 404;
     registry();
     await delay(300);
@@ -151,6 +153,7 @@ try {
         r.служебная200 &&
         r.бот200 &&
         r.подписанная200 &&
+        r.подписаннаяЗаглавныеКСтрочным &&
         r.безПодписи404 &&
         r.страницаБезКамеры &&
         r.сокетОтказ === 'unknown_room' &&
