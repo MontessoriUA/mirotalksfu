@@ -167,6 +167,42 @@ function isLessonRoom(roomId) {
 // комната педагога доступна сразу. Пока `allowRooms.enforce` не включён,
 // незнакомая комната пускается (только запись в журнал) — чтобы включить, не
 // отрезав никого.
+//
+// Тестовые комнаты (боты, снимки, пробы приложения) — с подписью в имени
+// (записка моба 11.12): «lev-<основа>-<12 hex>», где хвост — первые 12 знаков
+// HMAC-SHA256 основы ключом из MONTEMEET_ROOMS_KEY_FILE (64 hex, в HMAC идут
+// байты). Приставку угадать легко, подпись — нет. Ключ перечитывается по mtime:
+// смена ключа закрывает все подписанные комнаты разом, без перезапуска.
+const ROOMS_KEY_FILE = process.env.MONTEMEET_ROOMS_KEY_FILE || '/etc/montemeet/rooms.key';
+const roomsKeyCache = { mtimeMs: -1, key: null };
+function roomsKey() {
+    try {
+        const st = fs.statSync(ROOMS_KEY_FILE);
+        if (st.mtimeMs !== roomsKeyCache.mtimeMs) {
+            const hex = fs.readFileSync(ROOMS_KEY_FILE, 'utf-8').trim();
+            roomsKeyCache.key = /^[0-9a-f]{64}$/i.test(hex) ? Buffer.from(hex, 'hex') : null;
+            roomsKeyCache.mtimeMs = st.mtimeMs;
+            if (!roomsKeyCache.key) log.warn('Montemeet rooms key: not 64 hex chars — signed rooms off');
+        }
+    } catch (e) {
+        roomsKeyCache.key = null;
+        roomsKeyCache.mtimeMs = -1;
+    }
+    return roomsKeyCache.key;
+}
+function signedRoom(roomId) {
+    const id = String(roomId || '').toLowerCase();
+    const dash = id.lastIndexOf('-');
+    if (dash < 0) return false;
+    const base = id.slice(0, dash);
+    const tail = id.slice(dash + 1);
+    if (!/^lev-[a-z0-9-]+$/.test(base) || !/^[0-9a-f]{12}$/.test(tail)) return false;
+    const key = roomsKey();
+    if (!key) return false;
+    const want = crypto.createHmac('sha256', key).update(base).digest('hex').slice(0, 12);
+    return crypto.timingSafeEqual(Buffer.from(tail), Buffer.from(want));
+}
+
 // → { known, enforce, allowed }
 function roomAccess(roomId) {
     const { rooms = {}, allowRooms = null } = load() || {};
@@ -175,7 +211,8 @@ function roomAccess(roomId) {
     const known =
         (id !== '*' && Object.prototype.hasOwnProperty.call(rooms, id)) ||
         (Array.isArray(guard.exact) && guard.exact.includes(id)) ||
-        (Array.isArray(guard.prefixes) && guard.prefixes.some((p) => typeof p === 'string' && p && id.startsWith(p)));
+        (Array.isArray(guard.prefixes) && guard.prefixes.some((p) => typeof p === 'string' && p && id.startsWith(p))) ||
+        signedRoom(id);
     const enforce = !!guard.enforce;
     return { known: !!known, enforce, allowed: !!known || !enforce };
 }

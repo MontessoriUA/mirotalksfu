@@ -22,10 +22,13 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-rooms-guard-'));
 const REG = path.join(dir, 'profiles.json');
 const base = JSON.parse(fs.readFileSync(path.join(HERE, 'montemeet-profiles.json'), 'utf-8'));
-function registry({ enforce = true, extraRoom = true } = {}) {
+// ключ подписи тестовых комнат — сверочный из записки моба, не боевой
+const KEY = path.join(dir, 'rooms.key');
+fs.writeFileSync(KEY, '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n');
+function registry({ enforce = true, extraRoom = true, prefixes = ['lev-'] } = {}) {
     const reg = structuredClone(base);
     reg.rooms = { '*': 'default', 'guard-teacher': 'anchored-group', ...(extraRoom ? { 'guard-gone': 'anchored-group' } : {}) };
-    reg.allowRooms = { enforce, exact: ['app-review'], prefixes: ['lev-'] };
+    reg.allowRooms = { enforce, exact: ['app-review'], prefixes };
     fs.writeFileSync(REG, JSON.stringify(reg));
     const t = new Date(Date.now() + Math.floor(Math.random() * 1e6));
     fs.utimesSync(REG, t, t);
@@ -42,6 +45,7 @@ const sfu = spawn(process.execPath, ['app/src/Server.js'], {
         SFU_MIN_PORT: '44100',
         SFU_MAX_PORT: '44150',
         MONTEMEET_PROFILES_PATH: REG,
+        MONTEMEET_ROOMS_KEY_FILE: KEY,
         MONTEMEET_EVENTS_DIR: path.join(dir, 'events'),
         MONTEMEET_JOURNAL_FILE: path.join(dir, 'journal.ndjson'),
     },
@@ -88,6 +92,14 @@ try {
     r.своя200 = (await get('/join/guard-teacher')).status === 200;
     r.служебная200 = (await get('/join/app-review')).status === 200;
     r.бот200 = (await get('/join/lev-guard-bot')).status === 200;
+    // подписанные тестовые комнаты (записка моба 11.12): без приставки lev- в правиле
+    registry({ prefixes: [] });
+    await delay(300);
+    r.подписанная200 = (await get('/join/lev-store-545f68889163')).status === 200;
+    r.безПодписи404 = (await get('/join/lev-store')).status === 404 && (await get('/join/lev-store-545f68889164')).status === 404;
+    registry();
+    await delay(300);
+
     const p404 = await open('party-room');
     r.страницаБезКамеры = await p404.evaluate(() => !document.getElementById('usernameInput') && document.title.includes('не найден'));
     await p404.screenshot({ path: path.join(OUT, 'room-not-found.png') });
@@ -138,6 +150,8 @@ try {
         r.своя200 &&
         r.служебная200 &&
         r.бот200 &&
+        r.подписанная200 &&
+        r.безПодписи404 &&
         r.страницаБезКамеры &&
         r.сокетОтказ === 'unknown_room' &&
         r.окноНеНайден === 'Урок по этой ссылке не найден' &&
