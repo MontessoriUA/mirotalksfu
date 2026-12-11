@@ -552,6 +552,18 @@ class RoomClient {
         // ####################################################
 
         this.createRoom(this.room_id).then(async () => {
+            // Montemeet: комнаты только «наши» (11.12) — понятный отказ вместо общей ошибки входа
+            if (this._mmUnknownRoom) {
+                endRoomSession();
+                return popupHtmlMessage(
+                    null,
+                    image.forbidden,
+                    mmT('Урок по этой ссылке не найден'),
+                    mmT('Проверьте ссылку у педагога.'),
+                    'center',
+                    '/'
+                );
+            }
             const data = {
                 room_id: this.room_id,
                 peer_info: this.peer_info,
@@ -574,6 +586,7 @@ class RoomClient {
             })
             .catch((err) => {
                 console.log('Create room:', err);
+                if (err === 'unknown_room') this._mmUnknownRoom = true;
             });
     }
 

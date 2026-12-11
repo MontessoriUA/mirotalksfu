@@ -102,7 +102,8 @@ const HtmlInjector = require('./HtmlInjector');
 const montemeetProfiles = require('./MontemeetProfiles');
 const montemeetJournal = require('./MontemeetJournal');
 const montemeetEvents = require('./MontemeetEvents');
-const montemeetVisits = require('./MontemeetVisits'); // Montemeet: посещения по аккаунту (кабинет студента, 10.12)
+const montemeetVisits = require('./MontemeetVisits');
+const montemeetUnknownRoom = require('./MontemeetUnknownRoom'); // Montemeet: «урок не найден» (комнаты только «наши», 11.12) // Montemeet: посещения по аккаунту (кабинет студента, 10.12)
 const montemeetTranslate = require('./MontemeetTranslate'); // Montemeet: синхронный перевод голосом
 const montemeetRoomPeek = require('./MontemeetRoomPeek'); // Montemeet: сколько людей в комнате до входа
 const montemeetVoiceClone = require('./MontemeetVoiceClone'); // Montemeet: голос педагога, созданный заранее
@@ -1252,6 +1253,12 @@ function startServer() {
                 return res.redirect('/');
             }
 
+            // Montemeet: комнаты только «наши» (11.12) — и по прямой ссылке ?room=
+            if (!roomList.has(room) && !montemeetProfiles.roomAccess(room).allowed) {
+                log.warn('/join/params - Montemeet: unknown room', { room });
+                return res.status(404).type('html').send(montemeetUnknownRoom.page(req));
+            }
+
             let peerUsername = '';
             let peerPassword = '';
             let isPeerValid = false;
@@ -1342,6 +1349,18 @@ function startServer() {
         if (!Validator.isValidRoomName(roomId)) {
             log.warn('/join/:roomId invalid', roomId);
             return res.redirect('/');
+        }
+
+        // Montemeet: комнаты только «наши» (11.12). Ссылка с заглавными — к своей
+        // комнате строчными; незнакомая комната — «урок не найден» сразу, до камеры
+        if (!roomList.has(roomId) && !montemeetProfiles.roomAccess(roomId).allowed) {
+            const lower = roomId.toLowerCase();
+            if (lower !== roomId && montemeetProfiles.roomAccess(lower).known) {
+                const qs = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+                return res.redirect('/join/' + encodeURIComponent(lower) + qs);
+            }
+            log.warn('/join/:roomId - Montemeet: unknown room', { roomId });
+            return res.status(404).type('html').send(montemeetUnknownRoom.page(req));
         }
 
         const allowRoomAccess = isAllowedRoomAccess('/join/:roomId', req, hostCfg, roomList, roomId);
@@ -2670,6 +2689,19 @@ function startServer() {
             if (!Validator.isValidRoomName(room_id)) {
                 log.warn('[createRoom] - Invalid room name', { room_id });
                 return callback({ error: 'invalid room name' });
+            }
+
+            // Montemeet: комнаты только «наши» — педагогов, школы и служебные (записка моба 11.12).
+            // Уже идущую комнату не трогаем: проверка — только на создание новой.
+            if (!roomList.has(room_id)) {
+                const access = montemeetProfiles.roomAccess(room_id);
+                if (!access.known) {
+                    if (access.enforce) {
+                        log.warn('[createRoom] - Montemeet: unknown room refused', { room_id });
+                        return callback({ error: 'unknown_room' });
+                    }
+                    log.info('[createRoom] - Montemeet: unknown room allowed (guard off)', { room_id });
+                }
             }
 
             // Security: per-IP rate limit to prevent roomList spam/enumeration.

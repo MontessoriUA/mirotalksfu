@@ -533,6 +533,9 @@ window.MontemeetDict = {
         'Eject All participants except yourself?': { uk: 'Відключити всіх, крім вас?', ru: 'Отключить всех, кроме вас?' },
         'Eject reason': { uk: 'Причина відключення', ru: 'Причина отключения' },
         'Я педагог — войти': { uk: 'Я педагог — увійти', en: 'I am the teacher — sign in' },
+        // комнаты только «наши» (11.12)
+        'Урок по этой ссылке не найден': { uk: 'Урок за цим посиланням не знайдено', en: 'No lesson at this link' },
+        'Проверьте ссылку у педагога.': { uk: 'Перевірте посилання у педагога.', en: 'Please check the link with your teacher.' },
         // вход студента на предпросмотре (кабинет студента, 10.12)
         'Войти через Google': { uk: 'Увійти через Google', en: 'Sign in with Google' },
         'Вы вошли через Google': { uk: 'Ви увійшли через Google', en: 'Signed in with Google' },

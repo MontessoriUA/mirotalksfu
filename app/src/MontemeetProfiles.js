@@ -158,6 +158,28 @@ function isLessonRoom(roomId) {
 // комнате свой localStorage» были писаны только про уроки, и концерт оставался
 // стоковым: педагог, открывая комнату, сам же гасил зал ожидания, который
 // только что поставили в кабинете (Иван, 2026-08-14).
+// Комнаты только «наши» (записка моба 11.12): приложение уходит в App Store, и
+// заводить комнату с любым именем по первому запросу больше нельзя — иначе
+// любой проводит на нашем сервере свои созвоны. Своя — комната педагога или
+// школы (ключи `rooms` реестра, кроме «*») либо служебная из `allowRooms`
+// (точные имена и приставки — стенды и боты). Правило пишет кабинет; сервер
+// проверяет имя без запроса к нему, файл перечитывается по mtime — новая
+// комната педагога доступна сразу. Пока `allowRooms.enforce` не включён,
+// незнакомая комната пускается (только запись в журнал) — чтобы включить, не
+// отрезав никого.
+// → { known, enforce, allowed }
+function roomAccess(roomId) {
+    const { rooms = {}, allowRooms = null } = load() || {};
+    const id = String(roomId || '');
+    const guard = allowRooms && typeof allowRooms === 'object' ? allowRooms : {};
+    const known =
+        (id !== '*' && Object.prototype.hasOwnProperty.call(rooms, id)) ||
+        (Array.isArray(guard.exact) && guard.exact.includes(id)) ||
+        (Array.isArray(guard.prefixes) && guard.prefixes.some((p) => typeof p === 'string' && p && id.startsWith(p)));
+    const enforce = !!guard.enforce;
+    return { known: !!known, enforce, allowed: !!known || !enforce };
+}
+
 function isManagedRoom(roomId) {
     const { profiles = {}, rooms = {} } = load() || {};
     if (!Object.prototype.hasOwnProperty.call(rooms, roomId)) return false;
@@ -364,6 +386,7 @@ module.exports = {
     translateLangs,
     translateRooms,
     isManagedRoom,
+    roomAccess,
     applyToRoom,
     refreshRoom,
     endsOnTeacherLeave,
