@@ -103,6 +103,14 @@ const montemeetProfiles = require('./MontemeetProfiles');
 const montemeetJournal = require('./MontemeetJournal');
 const montemeetEvents = require('./MontemeetEvents');
 const montemeetVisits = require('./MontemeetVisits');
+const montemeetAccount = require('./MontemeetAccount');
+// Почта педагога из сессии кабинета (кука mm_session или auth.mmSession): только
+// почта школы и не погашенная удалением аккаунта; иначе null
+function montemeetSessionTeacherEmail(socket) {
+    const acc = montemeetAccount.fromSocket(socket);
+    if (!acc || !montemeetAccount.teacherDomainOk(acc.email) || montemeetVisits.forgottenSession(acc)) return null;
+    return acc.email;
+}
 const montemeetUnknownRoom = require('./MontemeetUnknownRoom'); // Montemeet: «урок не найден» (комнаты только «наши», 11.12) // Montemeet: посещения по аккаунту (кабинет студента, 10.12)
 const montemeetTranslate = require('./MontemeetTranslate'); // Montemeet: синхронный перевод голосом
 const montemeetRoomPeek = require('./MontemeetRoomPeek'); // Montemeet: сколько людей в комнате до входа
@@ -2573,10 +2581,11 @@ function startServer() {
     function montemeetRegisterTranslate(socket, peerName) {
         if (socket.mmTranslateReady) return; // второй раз обработчики не вешаем
         socket.mmTranslateReady = true;
+        const mmTranslateRoomId = socket.room_id;
         montemeetTranslate.register({
             io,
             socket,
-            roomId: socket.room_id,
+            roomId: mmTranslateRoomId,
             peerName,
             log,
             // ведущий (педагог) может включать перевод за всех и выбирать
@@ -2592,8 +2601,12 @@ function startServer() {
             },
             // кто сейчас в комнате — чтобы ведущий раздал язык всем, а не
             // только тем, кого успел увидеть его браузер
+            // Комната — та, что была при входе: стоковый выход (exitRoom) обнуляет
+            // socket.room_id, и через 0,8 с проверка «комната опустела» находила
+            // пустоту — вышедший кнопкой «Выйти» гасил перевод ВСЕЙ комнате
+            // (урок Виктории 13.12: ушёл Иван — перевод пропал у педагога и студента)
             peersInRoom: () => {
-                const room = roomList.get(socket.room_id);
+                const room = roomList.get(mmTranslateRoomId);
                 if (!room) return [];
                 return [...room.getPeers().entries()]
                     .filter(([, p]) => !p.peer_lobby)
@@ -2919,9 +2932,16 @@ function startServer() {
             // пропуск от кабинета — второй путь к той же почте, на случай если
             // заголовка в этот раз не пришло (сессия истекла, вкладка спала)
             const mmGrantEmail = montemeetProfiles.emailFromGrant(socket.handshake?.headers?.cookie, socket.room_id);
+            // сессия кабинета (вход «Войти через Google» с 10.12): педагог, вошедший
+            // так, прокси-куки не имеет, а пропуск в чужую комнату кабинет выдаёт
+            // ответом на /whoami — уже ПОСЛЕ подключения сокета, и первый вход в
+            // комнату коллеги шёл студентом (урок Виктории 13.12). Почта школы из
+            // сессии — тот же признак, что почта от прокси
+            const mmSessionEmail = montemeetSessionTeacherEmail(socket);
             const mmSsoPresenter =
                 montemeetProfiles.isPresenterEmail(socket.room_id, mmSsoEmail) ||
-                montemeetProfiles.isPresenterEmail(socket.room_id, mmGrantEmail);
+                montemeetProfiles.isPresenterEmail(socket.room_id, mmGrantEmail) ||
+                montemeetProfiles.isPresenterEmail(socket.room_id, mmSessionEmail);
 
             const mmPresenterName = montemeetProfiles.forRoom(socket.room_id)?.presenterName;
             if (mmPresenterName) {

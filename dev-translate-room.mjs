@@ -606,6 +606,40 @@ async function resetOnEmpty() {
     }
 }
 
+// Вышел кнопкой «Выйти» — перевод у остальных не гаснет (урок Виктории 13.12).
+// Стоковый выход обнуляет у сокета номер комнаты, и проверка «комната опустела»
+// через 0,8 с находила пустоту: состояние перевода комнаты стиралось, сессии
+// всех закрывались. Видно по настройкам: «выбранным» и язык студента должны
+// пережить уход третьего.
+async function exitKeeps() {
+    const server = await startServer(live);
+    try {
+        const t = await join(ROOM, PRESENTER);
+        const a = await join(ROOM, 'PupilA');
+        await delay(800);
+        await t.c.emit('translateMode', { mode: 'selected' }, true);
+        await t.c.emit('translateFor', { id: a.c.sid, lang: 'zh' }, true);
+        const g = await join(ROOM, 'Guest');
+        await delay(500);
+        await g.c.emit('exitRoom', {}, true).catch(() => null);
+        g.c.close();
+        await delay(2000);
+        const before = t.c.events.length;
+        const p = await join(ROOM, 'PupilB');
+        await delay(1500);
+        const choices = t.c.events.slice(before).filter((e) => e.name === 'translateChoices').pop()?.data;
+        check('exit-keeps', {
+            режимУцелел: choices?.mode === 'selected',
+            языкСтудентаУцелел: choices?.people?.find((x) => x.name === 'PupilA')?.lang === 'zh',
+        });
+        t.c.close();
+        a.c.close();
+        p.c.close();
+    } finally {
+        await stopServer(server);
+    }
+}
+
 // Знак «началась речь» (07.12): слушатель, которому перевод придёт голосом,
 // узнаёт о начале фразы раньше, чем приходит перевод, — и приглушает оригинал с
 // начала. И голос перевода выровнен по громкости. Ходит к поставщику.
@@ -919,6 +953,7 @@ const all = {
     'for-one': forOne,
     'concert-default': concertDefault,
     'reset-on-empty': resetOnEmpty,
+    'exit-keeps': exitKeeps,
     'speech-signal': speechSignal,
     tone,
     'voice-flow': voiceFlow,

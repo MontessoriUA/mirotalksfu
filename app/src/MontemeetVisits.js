@@ -231,4 +231,10 @@ function start({ io, roomList: list, log } = {}) {
     io.on('connection', attachSocket);
 }
 
-module.exports = { start, read, forget, FILE, _test: { openVisit, closeVisit, open, prune } };
+// Сессия выдана до удаления аккаунта — не в счёт (ни для истории, ни для роли)
+function forgottenSession(acc) {
+    const a = acc && account.tagOf(acc.email);
+    return !!a && (forgotten.get(a) || 0) >= acc.issuedAt;
+}
+
+module.exports = { start, read, forget, forgottenSession, FILE, _test: { openVisit, closeVisit, open, prune } };

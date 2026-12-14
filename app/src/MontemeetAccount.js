@@ -86,4 +86,15 @@ function tagOf(email) {
         .slice(0, 22);
 }
 
-module.exports = { readSession, fromSocket, tagOf, COOKIE };
+// Педагогом по сессии может быть только почта школы — как у oauth2-proxy и в
+// кабинете (MONTEMEET_TEACHER_DOMAINS, точное совпадение домена).
+function teacherDomainOk(email) {
+    const domains = String(process.env.MONTEMEET_TEACHER_DOMAINS || 'montessori.ua')
+        .split(',')
+        .map((d) => d.trim().toLowerCase())
+        .filter(Boolean);
+    const at = String(email || '').lastIndexOf('@');
+    return at > 0 && domains.includes(String(email).slice(at + 1).toLowerCase());
+}
+
+module.exports = { readSession, fromSocket, tagOf, teacherDomainOk, COOKIE };

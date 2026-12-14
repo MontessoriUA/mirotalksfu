@@ -314,6 +314,9 @@ function roleSource(socket, roomId, info) {
         const headers = socket.handshake?.headers || {};
         if (profiles.isPresenterEmail(roomId, headers['x-forwarded-email'])) return 'sso';
         if (profiles.isPresenterEmail(roomId, profiles.emailFromGrant(headers.cookie, roomId))) return 'pass';
+        // сессия кабинета (вход «Войти через Google», 13.12) — только почта школы
+        const acc = account.fromSocket(socket);
+        if (acc && account.teacherDomainOk(acc.email) && profiles.isPresenterEmail(roomId, acc.email)) return 'session';
         if (info.peer_token) return 'token';
         return 'name';
     } catch (e) {

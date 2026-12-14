@@ -228,6 +228,88 @@ function glossaryFor(fromLang, toLang, direction, log, subjects) {
     return n ? out : null;
 }
 
+// Имена участников — в словарь переводчика (урок Виктории 13.12: ученика «Baz»
+// распознавание слышало как «Bass/Pass», и перевод выходил «Основание»,
+// «Проход»). Живой замер 14.12: со словарём { Baz: 'Баз' } распознаётся «Baz»
+// и переводится «Баз»; имя-слово «Will» → «Уилл», а «I will» остаётся «я …» —
+// обычную речь словарь имён не портит. Имя пишется так, как его ждёт каждая
+// сторона: латиницей для английского (и прочих латинских), кириллицей для
+// русского и украинского; китайскому — как написано.
+const CYR_LANGS = new Set(['ru', 'uk', 'be', 'bg', 'sr', 'mk', 'kk']);
+const NONLATIN_LANGS = new Set(['zh', 'ja', 'ko', 'ar', 'he', 'th', 'hi']);
+const UK_TO_LAT = {
+    а: 'a', б: 'b', в: 'v', г: 'h', ґ: 'g', д: 'd', е: 'e', є: 'ye', ж: 'zh', з: 'z', и: 'y', і: 'i', ї: 'yi',
+    й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'kh',
+    ц: 'ts', ч: 'ch', ш: 'sh', щ: 'shch', ь: '', ю: 'yu', я: 'ya', "'": '', '’': '',
+};
+const RU_TO_LAT = { ...UK_TO_LAT, г: 'g', и: 'i', ё: 'yo', ъ: '', ы: 'y', э: 'e' };
+function cyrToLat(word) {
+    // школа украинская: по умолчанию украинские правила (Ганна → Hanna); русские —
+    // только при чисто русских буквах (Фёдор, Эмма)
+    const uk = !/[ёъыэ]/i.test(word);
+    const map = uk ? UK_TO_LAT : RU_TO_LAT;
+    let s = word.toLowerCase().replace(/ія$/, 'ia').replace(/ия$/, 'ia'); // Вікторія → Viktoria, Мария → Maria
+    s = [...s].map((ch) => (ch in map ? map[ch] : ch)).join('');
+    return s.charAt(0).toUpperCase() + s.slice(1);
+}
+const LAT_DIGRAPHS = [
+    ['shch', 'щ'], ['sch', 'ш'], ['sh', 'ш'], ['ch', 'ч'], ['zh', 'ж'], ['kh', 'х'], ['ts', 'ц'], ['th', 'т'],
+    ['ph', 'ф'], ['ck', 'к'], ['ya', 'я'], ['yu', 'ю'], ['yo', 'ё'], ['ee', 'и'], ['oo', 'у'], ['qu', 'кв'],
+];
+const LAT_ONE = {
+    a: 'а', b: 'б', c: 'к', d: 'д', e: 'е', f: 'ф', g: 'г', h: 'х', i: 'и', j: 'дж', k: 'к', l: 'л', m: 'м',
+    n: 'н', o: 'о', p: 'п', q: 'к', r: 'р', s: 'с', t: 'т', u: 'у', v: 'в', w: 'у', x: 'кс', y: 'и', z: 'з',
+};
+function latToCyr(word, lang) {
+    const w = word.toLowerCase();
+    let out = '';
+    for (let i = 0; i < w.length; ) {
+        const dg = LAT_DIGRAPHS.find(([l]) => w.startsWith(l, i));
+        if (dg) {
+            out += dg[1];
+            i += dg[0].length;
+            continue;
+        }
+        const ch = w[i];
+        const next = w[i + 1] || '';
+        if (ch === 'c') out += /[eiy]/.test(next) ? 'с' : 'к';
+        else if (ch === 'e' && i === 0) out += 'э';
+        else if (ch === 'y' && /[aeiou]/.test(next)) out += 'й';
+        else out += ch in LAT_ONE ? LAT_ONE[ch] : ch;
+        i++;
+    }
+    if (lang === 'uk') out = out.replace(/и/g, 'і').replace(/^э/, 'е');
+    return out.charAt(0).toUpperCase() + out.slice(1);
+}
+// { как сказано на языке говорящего: как написать на языке слушателя }
+function namePhrases(names, source, target) {
+    const out = {};
+    if (!target || source === target) return out;
+    const formFor = (lang, lat, cyr) =>
+        CYR_LANGS.has(lang) ? cyr : NONLATIN_LANGS.has(lang) ? null : lat;
+    const words = new Set();
+    for (const n of names || []) {
+        for (const w of String(n || '').split(/[\s,.;:()«»"]+/)) {
+            if (w.length >= 2 && w.length <= 30 && /^[\p{L}'’-]+$/u.test(w)) words.add(w);
+        }
+    }
+    for (const w of [...words].slice(0, 40)) {
+        const isLat = /^[A-Za-z'’-]+$/.test(w);
+        const isCyr = /^[\u0400-\u04ff'’-]+$/.test(w);
+        if (!isLat && !isCyr) continue;
+        const lat = isLat ? w : cyrToLat(w);
+        const cyr = isCyr ? w : latToCyr(w, target === 'uk' ? 'uk' : 'ru');
+        const to = NONLATIN_LANGS.has(target) ? (isLat ? w : lat) : formFor(target, lat, cyr);
+        if (!to) continue;
+        // как прозвучит у говорящего: язык неизвестен — обе письменности
+        const from = source ? [formFor(source, lat, isCyr ? w : latToCyr(w, source === 'uk' ? 'uk' : 'ru'))] : [lat, cyr];
+        // украинское имя в русской речи распознаётся по-русски: Вікторія → Виктория
+        if (source === 'ru' && isCyr && /[іїє]/i.test(w)) from.push(w.replace(/і/g, 'и').replace(/ї/g, 'и').replace(/є/g, 'е').replace(/І/g, 'И'));
+        for (const f of from) if (f && !(f in out)) out[f] = to;
+    }
+    return out;
+}
+
 // На каком языке сказано — по письменности. Этого хватает: кириллица,
 // иероглифы и латиница различаются надёжно, а английский с французским нам
 // различать не нужно — они оба латиница и оба «не русский, не китайский».
@@ -606,6 +688,7 @@ class Session {
         target,
         direction,
         subjects,
+        names,
         voice,
         readyVoice,
         textOnly,
@@ -629,6 +712,7 @@ class Session {
         this.source = source || null; // язык говорящего — нужен для глоссария
         this.direction = direction || null; // направление комнаты: от него словарь
         this.subjects = Array.isArray(subjects) ? subjects : []; // предметы педагога — главное для словаря
+        this.names = Array.isArray(names) ? names : []; // имена в комнате — тоже в словарь
         this.readyVoice = readyVoice || null; // заранее созданный голос { id, model }
         this.log = log;
         this.onText = onText;
@@ -674,8 +758,12 @@ class Session {
 
         ws.on('open', () => {
             const translation = { language: this.target };
-            const g = glossaryFor(this.source, this.target, this.direction, this.log, this.subjects);
-            if (g) translation.corpus = { phrases: g };
+            // имена участников — поверх словаря предмета: ученик «Base» — имя, не «основание»
+            const g = {
+                ...(glossaryFor(this.source, this.target, this.direction, this.log, this.subjects) || {}),
+                ...namePhrases(this.names, this.source, this.target),
+            };
+            if (Object.keys(g).length) translation.corpus = { phrases: g };
 
             const session = {
                 output_modalities: this.textOnly ? ['text'] : ['text', 'audio'],
@@ -1330,6 +1418,8 @@ function register({ io, socket, roomId, peerName, log, isPresenter, peersInRoom,
                     // Предметы педагога комнаты (по урокам за год) — по ним
                     // словарь: математике свой, ИЗО свой (07.12).
                     subjects: montemeetProfiles.subjectsOf(roomId),
+                    // имена всех в комнате — словарём переводчику (урок Виктории 13.12)
+                    names: (peersInRoom?.() || []).map((p) => p.name),
                     // готовый голос берём только для речи педагога: он его и
                     // записывал
                     readyVoice: isPresenter?.() ? teacherVoice.ready : null,
@@ -1736,6 +1826,7 @@ module.exports = {
     glossaryFor,
     makeLeveler,
     ToneWatch,
+    namePhrases,
     dbOfPcm,
     majorityScript,
     EaseGuard,
