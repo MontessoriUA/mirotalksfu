@@ -106,10 +106,15 @@ const montemeetVisits = require('./MontemeetVisits');
 const montemeetAccount = require('./MontemeetAccount');
 // Почта педагога из сессии кабинета (кука mm_session или auth.mmSession): только
 // почта школы и не погашенная удалением аккаунта; иначе null
-function montemeetSessionTeacherEmail(socket) {
-    const acc = montemeetAccount.fromSocket(socket);
+// (20.12: та же почта — и для своих настроек, голоса перевода и метки аккаунта,
+// не только для роли: иначе вошедший кабинетом педагог был ведущим, но звучал
+// не своим голосом и без своих настроек; сверка десктопа, аудит §3.5 п. 9)
+function montemeetSessionTeacherEmailOf(acc) {
     if (!acc || !montemeetAccount.teacherDomainOk(acc.email) || montemeetVisits.forgottenSession(acc)) return null;
     return acc.email;
+}
+function montemeetSessionTeacherEmail(socket) {
+    return montemeetSessionTeacherEmailOf(montemeetAccount.fromSocket(socket));
 }
 const montemeetUnknownRoom = require('./MontemeetUnknownRoom'); // Montemeet: «урок не найден» (комнаты только «наши», 11.12) // Montemeet: посещения по аккаунту (кабинет студента, 10.12)
 const montemeetTranslate = require('./MontemeetTranslate'); // Montemeet: синхронный перевод голосом
@@ -998,7 +1003,10 @@ function startServer() {
         // «размывать мой фон» Иван включил себе, а урок вёл в чужой комнате, где
         // его не было. Как и голос перевода — по аккаунту (записка ВЕБУ-27.11).
         try {
-            const email = req.headers['x-forwarded-email'] || montemeetProfiles.emailFromGrant(req.headers.cookie, room);
+            const email =
+                req.headers['x-forwarded-email'] ||
+                montemeetProfiles.emailFromGrant(req.headers.cookie, room) ||
+                montemeetSessionTeacherEmailOf(montemeetAccount.fromCookieHeader(req.headers.cookie));
             const own = email ? montemeetProfiles.roomOfEmail(email) : null;
             if (own) out.myOverrides = montemeetProfiles.forRoom(own).overrides || null;
         } catch (e) {
@@ -2615,7 +2623,12 @@ function startServer() {
             // чужой комнате звучит своим записанным голосом.
             email: () => {
                 const h = socket.handshake?.headers || {};
-                return h['x-forwarded-email'] || montemeetProfiles.emailFromGrant(h.cookie, socket.room_id) || null;
+                return (
+                    h['x-forwarded-email'] ||
+                    montemeetProfiles.emailFromGrant(h.cookie, socket.room_id) ||
+                    montemeetSessionTeacherEmail(socket) ||
+                    null
+                );
             },
             // кто сейчас в комнате — чтобы ведущий раздал язык всем, а не
             // только тем, кого успел увидеть его браузер
@@ -2904,7 +2917,10 @@ function startServer() {
             // может — перезаписываем всегда.
             if (data?.peer_info && typeof data.peer_info === 'object') {
                 const h = socket.handshake?.headers || {};
-                const mmAccountEmail = h['x-forwarded-email'] || montemeetProfiles.emailFromGrant(h.cookie, socket.room_id);
+                const mmAccountEmail =
+                    h['x-forwarded-email'] ||
+                    montemeetProfiles.emailFromGrant(h.cookie, socket.room_id) ||
+                    montemeetSessionTeacherEmail(socket);
                 data.peer_info.peer_account = montemeetProfiles.accountTag(mmAccountEmail);
             }
 

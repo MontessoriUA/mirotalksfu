@@ -34,7 +34,7 @@ reg.rooms = { '*': 'default', 'role-viktoria': 'anchored-group', 'role-hanna': '
 reg.presenters = { 'role-viktoria': 'Вікторія', 'role-hanna': 'Ганна', 'role-gmail': 'Gmail Teacher' };
 reg.presenterEmails = { 'role-viktoria': 'v@montessori.ua', 'role-hanna': 'h@montessori.ua', 'role-gmail': 'g.teacher@gmail.com' };
 reg.admins = [];
-reg.roomOverrides = { 'role-viktoria': { lobby: true } };
+reg.roomOverrides = { 'role-viktoria': { lobby: true }, 'role-hanna': { blurSelf: true } };
 delete reg.allowRooms;
 fs.writeFileSync(REG, JSON.stringify(reg));
 
@@ -128,6 +128,11 @@ try {
         const x = await enter('role-viktoria', name, tok ? `a=1; mm_session=${encodeURIComponent(tok)}` : null);
         conns.push(x.c);
         r[label] = x.joined === 'isLobby' ? 'зал ожидания' : x.joined?.error ? `ошибка ${x.joined.error}` : 'вошёл';
+        // метка аккаунта (peer_account) — тем же путём, что роль (20.12)
+        if (label === 'коллега') {
+            const me = JSON.parse(x.joined?.peers || '[]').find(([, p]) => p?.peer_info?.peer_name === name)?.[1];
+            r.меткаАккаунтаКоллеги = !!me?.peer_info?.peer_account;
+        }
     }
     await delay(2500); // журнал пишет вход через 1,5 с
     const events = fs
@@ -150,6 +155,13 @@ try {
     };
     for (const c of conns) c.close();
 
+    // свои настройки педагога (myOverrides) — по сессии кабинета тоже (20.12)
+    const prof = async (cookie) =>
+        (await fetch(`${BASE}/profile/role-viktoria`, { headers: cookie ? { cookie } : {} })).json();
+    r.своиНастройкиПоСессии = (await prof(`mm_session=${encodeURIComponent(session('h@montessori.ua'))}`)).myOverrides?.blurSelf === true;
+    r.безСессииСвоихНет = !(await prof(null)).myOverrides;
+    r.личнойПочтеСвоихНет = !(await prof(`mm_session=${encodeURIComponent(session('g.teacher@gmail.com'))}`)).myOverrides;
+
     // удалённый аккаунт: сессия выдана до удаления → не в счёт
     await fetch(`${BASE}/api/v1/montemeet/visits?account=${encodeURIComponent(
         crypto.createHmac('sha256', SECRET).update('mm-acct.h@montessori.ua').digest('base64url').slice(0, 22)
@@ -165,7 +177,11 @@ try {
         r.гость === 'зал ожидания' &&
         r.неШкола === 'зал ожидания' &&
         r.чужаяПодпись === 'зал ожидания' &&
-        r.удалённый === 'зал ожидания';
+        r.удалённый === 'зал ожидания' &&
+        r.меткаАккаунтаКоллеги &&
+        r.своиНастройкиПоСессии &&
+        r.безСессииСвоихНет &&
+        r.личнойПочтеСвоихНет;
 } finally {
     console.log(JSON.stringify(r, null, 1));
     sfu.kill('SIGTERM');

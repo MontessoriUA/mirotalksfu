@@ -28,6 +28,12 @@ const PHRASES = path.resolve(HERE, '..', 'Montemeet', 'app-spec', 'translate-phr
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// MM_TRANSLATE_MOCK=1 — без ключа и без денег: заглушка поставщика (dev-translate-mock.mjs, 20.12)
+const MOCK =
+    process.env.MM_TRANSLATE_MOCK === '1'
+        ? await (await import('./dev-translate-mock.mjs')).startMock({ port: 3397, log: () => {} })
+        : null;
+
 async function startServer() {
     const env = {
         ...process.env,
@@ -35,9 +41,9 @@ async function startServer() {
         SERVER_HOST_URL: BASE,
         SFU_MIN_PORT: '41600',
         SFU_MAX_PORT: '41700',
-        TRANSLATE_URL: process.env.TRANSLATE_QWEN_URL || 'wss://ap-southeast-1.maas.qwencloudapi.com/api-ws/v1/realtime',
+        TRANSLATE_URL: MOCK ? MOCK.url : process.env.TRANSLATE_QWEN_URL || 'wss://ap-southeast-1.maas.qwencloudapi.com/api-ws/v1/realtime',
         TRANSLATE_MODEL: process.env.TRANSLATE_QWEN_MODEL || 'qwen3.8-livetranslate-flash-realtime',
-        TRANSLATE_KEY: process.env.TRANSLATE_QWEN_KEY || '',
+        TRANSLATE_KEY: MOCK ? 'mock' : process.env.TRANSLATE_QWEN_KEY || '',
         TRANSLATE_ROOMS: ROOM,
         TRANSLATE_GLOSSARY: path.join(PHRASES, 'phrases.json'),
     };
@@ -284,4 +290,5 @@ try {
     console.log(JSON.stringify(results, null, 1));
     await browser.close();
     server.kill('SIGTERM');
+    if (MOCK) await MOCK.close();
 }

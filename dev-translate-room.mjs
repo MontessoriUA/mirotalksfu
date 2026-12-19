@@ -193,10 +193,16 @@ async function stopServer(child) {
     if (child.exitCode === null) child.kill('SIGKILL');
 }
 
+// MM_TRANSLATE_MOCK=1 — без ключа и без денег: заглушка поставщика (dev-translate-mock.mjs, 20.12)
+const MOCK =
+    process.env.MM_TRANSLATE_MOCK === '1' && !EXTERNAL
+        ? await (await import('./dev-translate-mock.mjs')).startMock({ port: 3398, log: () => {} })
+        : null;
+if (MOCK) console.log(`заглушка перевода: ${MOCK.url}\n`);
 const live = {
-    TRANSLATE_URL: process.env.TRANSLATE_QWEN_URL || 'wss://ap-southeast-1.maas.qwencloudapi.com/api-ws/v1/realtime',
+    TRANSLATE_URL: MOCK ? MOCK.url : process.env.TRANSLATE_QWEN_URL || 'wss://ap-southeast-1.maas.qwencloudapi.com/api-ws/v1/realtime',
     TRANSLATE_MODEL: process.env.TRANSLATE_QWEN_MODEL || 'qwen3.8-livetranslate-flash-realtime',
-    TRANSLATE_KEY: process.env.TRANSLATE_QWEN_KEY || '',
+    TRANSLATE_KEY: MOCK ? 'mock' : process.env.TRANSLATE_QWEN_KEY || '',
     TRANSLATE_ROOMS: ROOM,
     TRANSLATE_GLOSSARY: path.join(PHRASES, 'phrases.json'),
 };
@@ -965,7 +971,15 @@ if (only && !all[only]) {
     process.exit(2);
 }
 
-const plan = only ? [only] : EXTERNAL ? ['pair', 'for-all', 'same-speech'] : Object.keys(all);
+// с заглушкой эти два без настоящего поставщика смысла не имеют: она не различает
+// язык речи (same-speech) и речь от музыки (tone)
+const NEEDS_PROVIDER = new Set(['same-speech', 'tone']);
+const plan = only
+    ? [only]
+    : EXTERNAL
+      ? ['pair', 'for-all', 'same-speech']
+      : Object.keys(all).filter((n) => !(MOCK && NEEDS_PROVIDER.has(n)));
+if (MOCK && !only) console.log(`пропущены с заглушкой (нужен настоящий поставщик): ${[...NEEDS_PROVIDER].join(', ')}\n`);
 if (EXTERNAL) console.log(`против боевого: ${BASE}, комната ${ROOM} — только сценарий pair\n`);
 for (const name of plan) {
     try {
@@ -976,6 +990,7 @@ for (const name of plan) {
     }
 }
 
+if (MOCK) await MOCK.close();
 const failed = results.filter((r) => !r.pass);
 console.log(`\nсценариев: ${results.length} | прошли: ${results.length - failed.length}`);
 process.exit(failed.length ? 1 : 0);

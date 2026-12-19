@@ -67,6 +67,12 @@ function readSession(token) {
     };
 }
 
+// Сессия из заголовка Cookie обычного запроса (страница урока: /profile/:room)
+function fromCookieHeader(cookieHeader) {
+    const token = readCookie(cookieHeader, COOKIE);
+    return token ? readSession(token) : null;
+}
+
 function fromSocket(socket) {
     const hs = socket?.handshake || {};
     const fromAuth = hs.auth && typeof hs.auth.mmSession === 'string' ? hs.auth.mmSession : null;
@@ -97,4 +103,4 @@ function teacherDomainOk(email) {
     return at > 0 && domains.includes(String(email).slice(at + 1).toLowerCase());
 }
 
-module.exports = { readSession, fromSocket, tagOf, teacherDomainOk, COOKIE };
+module.exports = { readSession, fromSocket, fromCookieHeader, tagOf, teacherDomainOk, COOKIE };
