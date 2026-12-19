@@ -940,6 +940,13 @@ function startServer() {
     // ключ подписи Play (классический и постквантовый, Play Console → «Целостность
     // приложения», `montemeet-app/meet/README.md`) — им Google подписывает то, что ставят из
     // Play: без него у установивших из Play ссылки открылись бы в браузере.
+    //
+    // ВНИМАНИЕ (19.12): на проде этот путь отдаёт nginx — статичный файл
+    // /var/www/html/.well-known/assetlinks.json (блок с 24.11), а не этот маршрут;
+    // образец файла — Montemeet/deploy/assetlinks.json. Здесь — та же копия, для
+    // стенда и на случай, если блок nginx уберут. Правка — в обоих местах.
+    // 8D:63:90… — ключ, которым Play подписывает на деле (сборка 678, записка моба
+    // 18.12): без него вход через Google молчал, а ссылки открывались в Chrome.
     app.get('/.well-known/assetlinks.json', (req, res) => {
         res.status(200).json([
             {
@@ -951,6 +958,17 @@ function startServer() {
                         '34:C4:AF:BD:8A:B0:8E:5F:7F:65:4F:42:10:2A:D6:B5:7B:03:C7:1B:0E:AC:35:5A:E0:82:60:5D:0C:D1:16:18',
                         '35:C4:B1:C4:31:F2:76:B2:4B:52:D4:4B:3A:21:AE:76:08:78:7E:E2:1B:C7:F7:58:A3:90:82:29:7B:E5:86:FE',
                         '3F:A6:97:E2:75:73:C7:97:02:5D:88:4A:11:E0:77:EF:EE:93:9F:EE:69:86:FC:8B:8C:C4:71:4B:6F:3C:9A:BF',
+                        '8D:63:90:60:47:4C:83:F1:36:49:D2:79:84:C3:AF:DD:62:59:B3:A1:15:1A:D2:84:5A:FC:AC:C8:24:0B:3E:2D',
+                    ],
+                },
+            },
+            {
+                relation: ['delegate_permission/common.handle_all_urls'],
+                target: {
+                    namespace: 'android_app',
+                    package_name: 'ua.montessori.meet.dev',
+                    sha256_cert_fingerprints: [
+                        'FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C',
                     ],
                 },
             },
