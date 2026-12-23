@@ -2747,15 +2747,21 @@ function startServer() {
                     }
                     log.info('[createRoom] - Montemeet: unknown room allowed (guard off)', { room_id });
                 }
-            }
 
-            // Security: per-IP rate limit to prevent roomList spam/enumeration.
-            const ip = getIpSocket(socket);
-            if (!checkCreateRoomLimit(ip)) {
-                log.warn('[createRoom] - Rate limit exceeded', { ip, room_id });
-                return callback({
-                    error: `Too many room creation requests. Please try again after ${minutesLabel(createRoomLimiterMinutes)}.`,
-                });
+                // Security: per-IP rate limit to prevent roomList spam/enumeration.
+                // Montemeet (23.12): считаем только создание НОВОЙ комнаты. Сток считал
+                // и вход в уже идущую: клиент шлёт createRoom при каждом входе и
+                // перезаходе, и 11-й вход за минуту с адреса получал на join «Room does
+                // not exist» даже в идущий урок (находка десктопа; на проде задевало
+                // только наших ботов). Заводить можно лишь свои комнаты (выше), так что
+                // лимиту остаётся одно — частые создания с одного адреса.
+                const ip = getIpSocket(socket);
+                if (!checkCreateRoomLimit(ip)) {
+                    log.warn('[createRoom] - Rate limit exceeded', { ip, room_id });
+                    return callback({
+                        error: `Too many room creation requests. Please try again after ${minutesLabel(createRoomLimiterMinutes)}.`,
+                    });
+                }
             }
 
             socket.room_id = room_id;
