@@ -104,6 +104,7 @@ const montemeetJournal = require('./MontemeetJournal');
 const montemeetEvents = require('./MontemeetEvents');
 const montemeetVisits = require('./MontemeetVisits');
 const montemeetAccount = require('./MontemeetAccount');
+const montemeetComplaints = require('./MontemeetComplaints'); // Montemeet: жалобы с урока (записка десктопа 25.12)
 // Почта педагога из сессии кабинета (кука mm_session или auth.mmSession): только
 // почта школы и не погашенная удалением аккаунта; иначе null
 // (20.12: та же почта — и для своих настроек, голоса перевода и метки аккаунта,
@@ -582,6 +583,8 @@ const roomList = new Map(); // All Rooms
 montemeetJournal.start(roomList, log); // Montemeet: session journal poller
 montemeetEvents.start({ io, roomList, log }); // Montemeet: room events (who joined, sent, heard)
 montemeetVisits.start({ io, roomList, log }); // Montemeet: visits of signed-in students (student cabinet)
+montemeetComplaints.prune(); // Montemeet: жалобы — срок хранения
+setInterval(() => montemeetComplaints.prune(), 6 * 3600000).unref();
 // Montemeet: лимит сессии (07.12) — один в комнате дольше часа и сессия дольше 12 часов
 const { SessionLimit } = require('./MontemeetSessionLimit');
 const montemeetSessionLimit = new SessionLimit({ io, roomList, log, note: montemeetEvents.note });
@@ -2086,6 +2089,29 @@ function startServer() {
         });
     });
 
+    // Montemeet: жалобы с урока для кабинета (страница администратора «Скарги»),
+    // ?days=N (auth like /meetings)
+    app.get(restApi.basePath + '/montemeet/complaints', (req, res) => {
+        const { host, authorization } = req.headers;
+        const api = new ServerApi(host, authorization);
+        if (!api.isAuthorized()) {
+            return res.status(403).json({ error: 'Unauthorized!' });
+        }
+        res.json({ complaints: montemeetComplaints.list({ days: Number(req.query.days) || 0 }) });
+    });
+
+    // Montemeet: отметить жалобу «рассмотрено» { by } (auth like /meetings)
+    app.post(restApi.basePath + '/montemeet/complaints/:id/reviewed', (req, res) => {
+        const { host, authorization } = req.headers;
+        const api = new ServerApi(host, authorization);
+        if (!api.isAuthorized()) {
+            return res.status(403).json({ error: 'Unauthorized!' });
+        }
+        const r = montemeetComplaints.markReviewed(req.params.id, req.body?.by);
+        if (r.error) return res.status(r.error === 'not_found' ? 404 : r.error === 'bad' ? 400 : 500).json(r);
+        res.json(r);
+    });
+
     // Montemeet: забыть аккаунт (удаление в кабинете студента), ?account=<метка>
     app.delete(restApi.basePath + '/montemeet/visits', (req, res) => {
         const { host, authorization } = req.headers;
@@ -2663,6 +2689,53 @@ function startServer() {
         socket.on('mmSessionStay', (_d, cb) => {
             const ok = montemeetSessionLimit.stay(socket);
             if (typeof cb === 'function') cb({ ok });
+        });
+
+        // Montemeet: «Поскаржитися» (записка десктопа 25.12, MontemeetComplaints.js).
+        // Только от вошедшего в комнату; комнату, время, имя и роль ставим сами.
+        // ok — когда запись уже на диске. Текст и цитату в журнал службы не пишем.
+        socket.on('mmComplaint', (data, cb) => {
+            const reply = (x) => typeof cb === 'function' && cb(x);
+            try {
+                const room = roomList.get(socket.room_id);
+                const peer = room?.getPeer(socket.id);
+                if (!room || !peer || peer.peer_lobby) return reply({ error: 'bad' });
+                const h = socket.handshake?.headers || {};
+                const acc = montemeetAccount.fromSocket(socket);
+                const account =
+                    h['x-forwarded-email'] ||
+                    montemeetProfiles.emailFromGrant(h.cookie, socket.room_id) ||
+                    (acc && !montemeetVisits.forgottenSession(acc) ? acc.email : null);
+                const r = montemeetComplaints.submit({
+                    data,
+                    room: socket.room_id,
+                    peer: { name: peer.peer_name, presenter: !!peer.peer_presenter },
+                    account,
+                    hits: socket._mmComplaints,
+                });
+                if (r.hits) socket._mmComplaints = r.hits;
+                if (r.error) {
+                    log.warn('[complaint] не принята', { room: socket.room_id, error: r.error });
+                    return reply({ error: r.error });
+                }
+                log.info('[complaint] принята', {
+                    room: socket.room_id,
+                    id: r.id,
+                    about: data.about,
+                    reason: data.reason,
+                });
+                montemeetEvents.note(socket.room_id, {
+                    ev: 'complaint',
+                    id: r.id,
+                    peer: peer.peer_name,
+                    about: data.about,
+                    reason: data.reason,
+                });
+                reply({ ok: true });
+            } catch (e) {
+                log.error('[complaint] сбой', e.message);
+                reply({ error: 'failed' });
+            }
         });
 
         // Montemeet: видео собеседника у меня стоит на заставке, хотя приём
