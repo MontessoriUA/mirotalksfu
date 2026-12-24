@@ -30,6 +30,8 @@ montemeet-journal.ndjson
 # личные данные: посещения по аккаунту (10.12) и жалобы с урока (25.12) — на сервере не в репозитории
 montemeet-visits.ndjson*
 montemeet-complaints.ndjson*
+# копии .env перед правками на сервере — в них ключи
+.env.bak*
 montemeet-events/
 public/images/montemeet-splash.*
 
