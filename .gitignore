@@ -27,6 +27,9 @@ security
 # virtual background
 custom
 montemeet-journal.ndjson
+# личные данные: посещения по аккаунту (10.12) и жалобы с урока (25.12) — на сервере не в репозитории
+montemeet-visits.ndjson*
+montemeet-complaints.ndjson*
 montemeet-events/
 public/images/montemeet-splash.*
 
